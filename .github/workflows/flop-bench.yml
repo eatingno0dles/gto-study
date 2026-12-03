@@ -22,8 +22,8 @@ jobs:
       run:
         working-directory: engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -42,7 +42,7 @@ jobs:
             --flop ${{ matrix.flop }} --tree ${{ matrix.tree }} \
             --compress auto --limit-gb ${{ inputs.limit_gb }} \
             --export out/export 2>&1 | tee out/bench_${{ matrix.flop }}_${{ matrix.tree }}.log | grep -v '^  iter'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-${{ matrix.flop }}-${{ matrix.tree }}

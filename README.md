@@ -3,6 +3,8 @@
 A poker game-theory study site for No-Limit Hold'em: a ground-up course, a practice trainer and a solver.
 It is a personal, non-commercial project. Everything runs in the browser; progress is saved on the device.
 
+**Live site:** https://eatingno0dles.github.io/gto-study/ — every push to `main` that passes CI is published there.
+
 ## Status
 
 | Part | State |
