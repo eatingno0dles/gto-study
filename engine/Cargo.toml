@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["spot-core", "solver-cli", "river-wasm"]
+# `cargo build --release` builds only the native CLI; the WASM crate is built
+# explicitly with `-p river-wasm --target wasm32-unknown-unknown` so that the
+# `rayon` feature of postflop-solver is never unified into the WASM build.
+default-members = ["solver-cli"]
+
+[workspace.package]
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

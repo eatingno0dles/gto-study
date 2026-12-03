@@ -1,0 +1,18 @@
+[package]
+name = "solver-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+spot-core = { path = "../spot-core" }
+# Upstream, pinned to its final commit (2023-10-01). Unmodified.
+postflop-solver = { git = "https://github.com/b-inary/postflop-solver", rev = "9d1509fe5077d019825f833eed04b16d342dfda1", default-features = false, features = ["bincode", "rayon", "zstd"] }
+rayon = "1.8"
+zstd = { version = "0.12.4", default-features = false }
+# postflop-solver asks for bincode "2.0.0-rc.3", which Cargo resolves to 2.0.1;
+# the 2.0 final release changed the Decode/BorrowDecode traits and upstream no
+# longer compiles against it. Pinning the exact RCs here fixes the build
+# without patching the solver.
+bincode = "=2.0.0-rc.3"
+bincode_derive = "=2.0.0-rc.3"

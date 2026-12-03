@@ -1,0 +1,11 @@
+# PLACEHOLDER preflop ranges for benchmarking only (NOT solver-derived, not study content).
+# Spot: single-raised pot, BTN opens, BB flat-calls, 100bb effective.
+# Format: `key = <range string>` using the postflop-solver range syntax
+# (https://b-inary.github.io/postflop_solver/postflop_solver/struct.Range.html).
+# Postflop the BB is out of position (OOP) and the BTN is in position (IP).
+
+# BB flat-call defend, ~36% of hands; QQ+, AKs, AKo removed as 3-bets.
+oop = JJ-22,AQs-A2s,KQs-K2s,Q4s+,J6s+,T6s+,96s+,85s+,75s+,64s+,53s+,43s,AQo-A7o,A5o,KQo-K9o,QJo-Q9o,JTo-J9o,T9o,98o
+
+# BTN open, ~46% of hands.
+ip = 22+,A2s+,K2s+,Q2s+,J5s+,T6s+,95s+,85s+,74s+,64s+,53s+,A2o+,K8o+,Q9o+,J9o+,T8o+,98o

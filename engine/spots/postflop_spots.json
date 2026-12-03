@@ -1,0 +1,50 @@
+{
+  "_comment": "PLACEHOLDER narrowed ranges for benchmarking the in-browser re-solve (hand-written, NOT solver output). 1bb = 10 chips. OOP = BB, IP = BTN. All spots descend from the 5.5bb single-raised pot in srp_btn_vs_bb.ranges.",
+  "trees": {
+    "lean": { "turn_bet": "66%", "turn_raise": "3x", "river_bet": "75%", "river_raise": "3x" },
+    "medium": { "turn_bet": "50%, 100%", "turn_raise": "3x", "river_bet": "50%, 100%", "river_raise": "3x" },
+    "rich": { "turn_bet": "33%, 75%, 150%", "turn_raise": "3x", "river_bet": "33%, 75%, 150%", "river_raise": "3x" }
+  },
+  "spots": [
+    {
+      "id": "R1",
+      "street": "river",
+      "desc": "Qs8h3d 5c 2s - flop c-bet 33% called, turn checked through",
+      "board": "Qs8h3d5c2s",
+      "pot": 91,
+      "stack": 957,
+      "oop": "JJ-99,77-66,44,AQs-A8s,A5s-A2s,KQs-K8s,Q4s+,J8s+,T8s+,98s,87s,86s,76s,65s,54s,AQo-ATo,A8o,KQo,QJo-Q9o,T9o,98o:0.5",
+      "ip": "AA:0.25,JJ-99,77-44,AKs:0.5,AKo:0.5,AJs-A9s,A7s-A6s,A4s,A2s,KJs-K9s,K7s-K5s,Q7s-Q4s,JTs,J9s,T9s,T8s,97s,76s,65s,AJo-A9o,KQo-KTo,Q9o:0.5,JTo,J9o:0.5,T9o:0.5"
+    },
+    {
+      "id": "R2",
+      "street": "river",
+      "desc": "Td9d6h 2c Kd - flop bet 75% called, turn bet 66% called, flush completes on the river",
+      "board": "Td9d6h2cKd",
+      "pot": 317,
+      "stack": 844,
+      "oop": "JJ,TT:0.5,99:0.5,66:0.5,AQs-AJs:0.5,ATs,A9s,A8s-A2s:0.3,KQs:0.5,KJs,KTs,K9s,K8s-K5s:0.3,QJs,QTs,Q9s,Q8s,JTs,J9s,J8s,T9s:0.5,T8s,T7s,98s,97s,87s,86s:0.5,76s:0.5,ATo,KTo,QTo,JTo,QJo,T9o:0.5,J8o:0.5,87o",
+      "ip": "AA,KK,QQ,JJ,TT,99,66,AKs,AQs,AJs,ATs,A8s-A2s:0.4,KQs,KJs,KTs,K9s:0.5,QJs,QTs:0.5,Q8s,JTs:0.5,J8s,T9s,T8s:0.5,98s:0.5,87s,76s:0.5,AKo:0.5,AQo:0.5,ATo,KQo,KJo:0.5,QJo,87o:0.5"
+    },
+    {
+      "id": "R3",
+      "street": "river",
+      "desc": "Ks9s4s 7h 7d - flop checked through, OOP bets turn 66% and is called",
+      "board": "Ks9s4s7h7d",
+      "pot": 127,
+      "stack": 939,
+      "oop": "99:0.5,44,KQs-K2s:0.75,KQo,KJo,KTo,K9o,A9s,Q9s,J9s,T9s,98s,97s,96s,87s,76s,75s,A7s:0.5,AQs-ATs:0.35,A8s:0.35,A6s-A2s:0.35,AQo:0.4,AJo:0.4,ATo:0.4,A8o:0.4,A9o,T9o,98o,QJs:0.35,JTs:0.35,T8s:0.35",
+      "ip": "QQ:0.5,JJ,TT,88:0.5,66:0.5,55:0.5,KJs-K2s:0.6,KQo:0.4,KJo,KTo,K9o,K8o,A9s,Q9s,J9s,T9s,98s,97s,A7s,87s,76s,AQs-ATs:0.5,A8s:0.3,A5s-A2s:0.3,AQo:0.5,AJo:0.5,ATo:0.5,A9o,T9o:0.5,98o:0.5,QJs:0.3,QJo:0.3,JTs:0.3"
+    },
+    {
+      "id": "T1",
+      "street": "turn",
+      "desc": "Qs8h3d 5c - flop c-bet 33% called, 2-street solve from the turn",
+      "board": "Qs8h3d5c",
+      "pot": 91,
+      "stack": 957,
+      "oop": "JJ-99,77-66,44,AQs-A8s,A5s-A2s,KQs-K8s,Q4s+,J8s+,T8s+,98s,87s,86s,76s,65s,54s,AQo-ATo,A8o,KQo,QJo-Q9o,T9o,98o:0.5",
+      "ip": "AA,KK,QQ,JJ:0.5,TT:0.5,88,33,AKs,AQs,AJs:0.5,ATs:0.5,A8s,A5s-A2s,KQs,KJs:0.5,KTs:0.5,K8s,QJs,QTs,Q9s,Q7s-Q5s,JTs,J9s,T9s,98s,97s,87s,76s,65s,54s,AKo,AQo,AJo:0.5,ATo:0.5,KQo,KJo:0.5,QJo,QTo,Q9o:0.5,JTo:0.5,T9o:0.5"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+target/
+out/
+*.bin
+river-wasm/pkg/*.unopt.wasm
+river-wasm/pkg/*.Oz.wasm
+# Machine-specific SDK pin for one Mac; must not reach Linux runners
+.cargo/config.toml
+river-wasm/pkg/

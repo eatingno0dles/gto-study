@@ -1,0 +1,155 @@
+// Browser smoke test: drives the built site in the installed Google Chrome.
+// Usage: npm run build && npm run smoke   (screenshots land in ./smoke-out)
+import { spawn } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+import { chromium } from 'playwright-core'
+
+const PORT = 4173
+const BASE = `http://localhost:${PORT}/`
+const OUT = process.env.SMOKE_OUT ?? 'smoke-out'
+mkdirSync(OUT, { recursive: true })
+
+const server = spawn('npx', ['vite', 'preview', '--port', String(PORT), '--strictPort'], { stdio: 'ignore' })
+const stop = () => server.kill()
+process.on('exit', stop)
+
+async function waitForServer() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((await fetch(BASE)).ok) return
+    } catch {
+      /* not up yet */
+    }
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  throw new Error('preview server did not start')
+}
+
+const problems = []
+const note = (ok, msg) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`)
+  if (!ok) problems.push(msg)
+}
+
+async function answerGate(page, id) {
+  await page.getByRole('button', { name: /Start the quiz|Take the quiz again/ }).click()
+  for (let q = 0; q < 10; q++) {
+    const panel = page.locator('.panel', { hasText: `Question ${q + 1} of 10` })
+    await panel.waitFor()
+    if (await panel.locator('.q-number input').count()) {
+      await panel.locator('.q-number input').fill('1')
+      await panel.getByRole('button', { name: 'Check' }).click()
+    } else {
+      await panel.locator('.q-option').first().click()
+    }
+    await panel.locator('.q-feedback').waitFor()
+    await panel.getByRole('button', { name: /Next question|See result/ }).click()
+  }
+  const result = page.locator('.panel', { hasText: '/ 10 ·' })
+  await result.waitFor()
+  note(true, `${id}: gate quiz runs to a result (${(await result.locator('h3').last().innerText()).trim()})`)
+}
+
+await waitForServer()
+const browser = await chromium.launch({ channel: 'chrome', headless: true })
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' })
+const page = await ctx.newPage()
+page.on('console', (m) => m.type() === 'error' && problems.push(`console error: ${m.text()}`))
+page.on('pageerror', (e) => problems.push(`page error: ${e.message}`))
+
+await page.goto(BASE)
+await page.getByRole('heading', { level: 1 }).waitFor()
+await page.screenshot({ path: `${OUT}/home.png` })
+note((await page.locator('.pillar').count()) === 3, 'home shows three pillars')
+
+// Gates: module 1 is locked until module 0 is passed.
+await page.goto(`${BASE}#/study/m1`)
+note(await page.getByText('This module unlocks when you pass').isVisible(), 'module 1 is locked for a new visitor')
+
+await page.goto(`${BASE}#/settings`)
+await page.getByLabel(/Unlock every module/).check()
+await page.goto(`${BASE}#/study`)
+await page.screenshot({ path: `${OUT}/study.png`, fullPage: true })
+note((await page.locator('a.module-row').count()) === 7, 'seven modules are open after unlocking')
+
+for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6']) {
+  await page.goto(`${BASE}#/study/${id}`)
+  await page.locator('.lesson').waitFor()
+  note((await page.locator('.lesson-section').count()) >= 4, `${id}: lesson sections render`)
+
+  if (id === 'm0') {
+    await page.getByRole('button', { name: 'After the flop' }).click()
+    await page.locator('.seat', { hasText: 'UTG' }).click()
+    note(await page.getByText('UTG · Under the gun.').isVisible(), 'm0: seat description updates')
+  }
+  if (id === 'm1') {
+    const outs = page.locator('.panel', { hasText: 'Count the outs' })
+    await outs.getByLabel('Number of outs').fill('15')
+    await outs.getByRole('button', { name: 'Check' }).click()
+    note(await outs.getByText('Correct · 15 outs').isVisible(), 'm1: outs counter grades 15 outs')
+    await page.locator('.panel', { hasText: 'The price of a call' }).locator('input[type=range]').nth(1).fill('100')
+    note(await page.locator('.panel', { hasText: 'The price of a call' }).getByText('33.3%').isVisible(), 'm1: pot-sized bet needs 33.3%')
+  }
+  if (id === 'm2') {
+    const painter = page.locator('.panel', { hasText: 'Build a range' })
+    await painter.getByLabel('Range notation').fill('AA,KK')
+    await painter.getByLabel('Range notation').press('Enter')
+    note((await painter.locator('.stat-value').first().innerText()) === '12', 'm2: AA,KK counts 12 combos')
+    const cell = painter.locator('.rcell[title="QQ"]')
+    await cell.click()
+    note((await painter.locator('.stat-value').first().innerText()) === '18', 'm2: painting QQ adds 6 combos')
+  }
+  if (id === 'm3') {
+    const lab = page.locator('.panel', { hasText: 'Rock-paper-scissors lab' })
+    for (let i = 0; i < 20; i++) await lab.getByRole('button', { name: 'paper', exact: true }).click()
+    await lab.getByRole('button', { name: /Reveal the bot/ }).click()
+    note(await lab.getByText('Best reply: always').isVisible(), 'm3: bot leak is revealed after 20 rounds')
+  }
+  if (id === 'm4') {
+    const ex = page.locator('.panel', { hasText: 'Clairvoyance game explorer' })
+    await ex.getByRole('button', { name: 'Snap to equilibrium' }).click()
+    note(await ex.getByText('The bluffing rate is balanced').isVisible(), 'm4: equilibrium shows a balanced bluffing rate')
+    const play = page.locator('.panel', { hasText: 'Play it: you hold the bluff-catcher' })
+    for (let i = 0; i < 40; i++) {
+      const call = play.getByRole('button', { name: 'Call 100' })
+      if (await call.count()) await call.click()
+      await play.getByRole('button', { name: 'Next hand' }).click()
+    }
+    await play.getByRole('button', { name: 'Reveal the bot' }).click()
+    note(await play.getByText(/The bot bluffed \d+% of its air hands/).isVisible(), 'm4: caller game reveals the bot')
+  }
+  if (id === 'm6') {
+    const w = page.locator('.panel', { hasText: 'Call or fold from the big blind' }).first()
+    note((await w.count()) === 1, 'm6: big-blind widget is present')
+  }
+
+  await answerGate(page, id)
+  await page.screenshot({ path: `${OUT}/${id}.png`, fullPage: true })
+}
+
+// Phone width: nothing should force sideways scrolling.
+const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, colorScheme: 'light' })
+const p2 = await phone.newPage()
+await p2.goto(BASE)
+await p2.evaluate(() =>
+  localStorage.setItem(
+    'gto-study/progress/v1',
+    JSON.stringify({ version: 1, modules: {}, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
+  ),
+)
+for (const id of ['m0', 'm2', 'm4', 'm5', 'm6']) {
+  await p2.goto(`${BASE}#/study/${id}`)
+  await p2.reload()
+  await p2.locator('.lesson').waitFor()
+  const overflow = await p2.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  note(overflow <= 1, `${id}: no sideways scroll at 390px (overflow ${overflow}px)`)
+  await p2.screenshot({ path: `${OUT}/${id}-phone.png`, fullPage: true })
+}
+
+await browser.close()
+stop()
+if (problems.length) {
+  console.log(`\n${problems.length} problem(s):\n- ${problems.join('\n- ')}`)
+  process.exit(1)
+}
+console.log('\nAll smoke checks passed.')

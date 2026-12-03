@@ -1,0 +1,49 @@
+name: Flop solve benchmark
+
+# Manual run: measures how long a flop solve takes, and how much memory it needs,
+# on a standard GitHub runner (4 vCPU, 16 GB). Results decide the size of the solved library.
+on:
+  workflow_dispatch:
+    inputs:
+      limit_gb:
+        description: Skip a run when its memory estimate exceeds this many GB
+        default: '13'
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        flop: [Ks9s4s, Td9d6h, Qs8h3d]
+        tree: [lean, medium]
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/target
+          key: engine-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock') }}
+      - run: cargo build --release
+      - name: Machine
+        run: |
+          nproc
+          free -g
+      - name: Solve
+        run: |
+          mkdir -p out
+          /usr/bin/time -v ./target/release/solver-cli bench \
+            --flop ${{ matrix.flop }} --tree ${{ matrix.tree }} \
+            --compress auto --limit-gb ${{ inputs.limit_gb }} \
+            --export out/export 2>&1 | tee out/bench_${{ matrix.flop }}_${{ matrix.tree }}.log | grep -v '^  iter'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.flop }}-${{ matrix.tree }}
+          path: engine/out/*.log
