@@ -80,6 +80,11 @@ From workflow run [47239385168](https://github.com/eatingno0dles/gto-study/actio
 | Build of the server | 1:47 min, 0.86 GB peak | 1:09 min, 0.91 GB peak |
 | Public JSON | 4.32 MB, 748 nodes, 317 flops | 3.91 MB, 615 nodes, 267 flops |
 
+**Reproducible.** Workflow run [47254445485](https://github.com/eatingno0dles/gto-study/actions/runs/47254445485),
+on the final code, solved both games again from scratch and stopped at the same iteration with the same gap;
+its no-rake JSON is byte-for-byte identical in every node, and the raked one has the same summary numbers.
+The solves took 112 and 86 minutes there.
+
 Runner CPUs differ and so do times. The first 100 iterations took 465 s (Intel Xeon 6975P) and 620 s
 (AMD EPYC 7763) with GTOpen's default of 2 threads (one per physical core), and 545 s (Xeon 8573C) and
 300 s (EPYC 9V45) with 4 threads, so whether 4 threads beats 2 on these 2-core/4-thread runners is not
