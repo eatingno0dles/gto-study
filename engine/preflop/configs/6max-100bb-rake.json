@@ -1,0 +1,73 @@
+{
+  "id": "6max-100bb-rake",
+  "title": "6-max cash, 100bb, 5% rake capped at 3bb",
+  "game": {
+    "positions": [
+      "UTG",
+      "HJ",
+      "CO",
+      "BTN",
+      "SB",
+      "BB"
+    ],
+    "stack": 100,
+    "posts": [
+      0,
+      0,
+      0,
+      0,
+      0.5,
+      1
+    ],
+    "ante": 0,
+    "limp": false,
+    "open_raises": [
+      2.5
+    ],
+    "open_raises_by_seat": [
+      [],
+      [],
+      [],
+      [],
+      [
+        3.0
+      ],
+      []
+    ],
+    "raise_mults": [
+      3.0
+    ],
+    "raise_mults_oop": [
+      4.0
+    ],
+    "fourbet_mults": [
+      2.3
+    ],
+    "fourbet_mults_oop": [
+      2.7
+    ],
+    "caller_extra": 1,
+    "max_raises": 4,
+    "add_allin": false,
+    "allin_threshold": 0.300000001,
+    "rake_pct": 5,
+    "rake_cap": 3,
+    "no_flop_no_drop": true,
+    "realization": "leafnet",
+    "leaf_net": "v4",
+    "card_removal": true
+  },
+  "build": {
+    "multiway_model": "coupled_deck_v1"
+  },
+  "solve": {
+    "iterations": 3000,
+    "check_every": 50,
+    "target_gap": 0.005
+  },
+  "export": {
+    "dump_min_prob": 1e-06,
+    "max_bytes": 8000000,
+    "prune_reach": 1e-05
+  }
+}

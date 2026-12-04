@@ -1,0 +1,122 @@
+name: Preflop ranges (GTOpen)
+
+# Solves 6-max preflop games with GTOpen (Apache-2.0, github.com/MatthewPDingle/GTOpen) at the
+# commit pinned in engine/preflop/GTOPEN_COMMIT and exports gto-study's preflop JSON
+# (engine/preflop/FORMAT.md). One job per config; each uploads an artifact with the public
+# JSON, the raw dump, logs and GTOpen's save file. See engine/preflop/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: Config ids from engine/preflop/configs, comma-separated
+        default: 6max-100bb-nl,6max-100bb-rake
+      iterations:
+        description: Override the iteration limit (blank = the config's)
+        default: ''
+      estimate_only:
+        description: Only print the tree size
+        type: boolean
+        default: false
+  push:
+    branches: [preflop-gen]
+    paths:
+      - engine/preflop/**
+      - .github/workflows/preflop.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preflop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      configs: ${{ steps.plan.outputs.configs }}
+      iterations: ${{ steps.plan.outputs.iterations }}
+      estimate_only: ${{ steps.plan.outputs.estimate_only }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          IN_CONFIGS: ${{ inputs.configs }}
+          IN_ITERATIONS: ${{ inputs.iterations }}
+          IN_ESTIMATE: ${{ inputs.estimate_only }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          ci = json.load(open("engine/preflop/ci.json"))
+          if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+              configs = [c.strip() for c in os.environ["IN_CONFIGS"].split(",") if c.strip()]
+              iterations = os.environ.get("IN_ITERATIONS", "").strip()
+              estimate = os.environ.get("IN_ESTIMATE") == "true"
+          else:
+              configs, iterations, estimate = ci["configs"], ci.get("iterations") or "", ci.get("estimate_only", False)
+          for c in configs:
+              assert os.path.exists(f"engine/preflop/configs/{c}.json"), c
+          print("configs=" + json.dumps(configs))
+          print(f"iterations={iterations}")
+          print(f"estimate_only={'true' if estimate else 'false'}")
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  solve:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(needs.plan.outputs.configs) }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pinned GTOpen commit
+        id: pin
+        run: echo "sha=$(tr -d '[:space:]' < engine/preflop/GTOPEN_COMMIT)" >> "$GITHUB_OUTPUT"
+      - name: Fetch GTOpen (shallow, sparse)
+        run: engine/preflop/fetch_gtopen.sh gtopen
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            gtopen/target
+          key: gtopen-${{ steps.pin.outputs.sha }}-${{ runner.os }}-${{ hashFiles('engine/preflop/dump/*.rs') }}
+          restore-keys: gtopen-${{ steps.pin.outputs.sha }}-${{ runner.os }}-
+      - name: Build GTOpen server and dumper (CPU)
+        working-directory: gtopen
+        run: |
+          rustup toolchain install stable --profile minimal >/dev/null && rustup default stable
+          cargo --version
+          /usr/bin/time -v cargo build --release --locked -p server 2> ../build-server.time || { cat ../build-server.time; exit 1; }
+          cargo build --release --locked -p solver --example gtostudy_dump
+          grep -E "Elapsed|Maximum resident" ../build-server.time
+          ls -la target/release/gto-server target/release/examples/gtostudy_dump
+      - name: Machine
+        run: |
+          nproc; lscpu | grep -E "Model name|Thread|Core|Socket"; free -m
+      - name: Solve and export
+        env:
+          ITER: ${{ needs.plan.outputs.iterations }}
+          EST: ${{ needs.plan.outputs.estimate_only }}
+        run: |
+          extra=""
+          [ -n "$ITER" ] && extra="$extra --iterations $ITER"
+          [ "$EST" = "true" ] && extra="$extra --estimate-only"
+          python3 engine/preflop/run.py --config engine/preflop/configs/${{ matrix.config }}.json \
+            --gtopen gtopen --out out --timeout-min 300 $extra
+      - name: Pack extras
+        if: always()
+        run: |
+          mkdir -p out
+          [ -f out/${{ matrix.config }}.raw.json ] && gzip -9 out/${{ matrix.config }}.raw.json || true
+          [ -f gtopen/saves/preflop/${{ matrix.config }}.gtop ] && cp gtopen/saves/preflop/${{ matrix.config }}.gtop out/ || true
+          ls -la out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: preflop-${{ matrix.config }}
+          path: out
+          retention-days: 30

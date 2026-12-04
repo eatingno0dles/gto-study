@@ -1,0 +1,4 @@
+# local outputs of run.py / fetch_gtopen.sh
+/out/
+/gtopen/
+__pycache__/

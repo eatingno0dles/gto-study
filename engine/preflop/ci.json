@@ -1,0 +1,5 @@
+{
+  "configs": ["6max-100bb-nl", "6max-100bb-rake"],
+  "iterations": 100,
+  "estimate_only": false
+}
