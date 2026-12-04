@@ -24,6 +24,7 @@ on:
     branches: [preflop-gen]
     paths:
       - engine/preflop/**
+      - '!engine/preflop/**/*.md'
       - .github/workflows/preflop.yml
 
 permissions:

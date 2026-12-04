@@ -97,6 +97,8 @@ def main():
     ap.add_argument("--timeout-min", type=float, default=290, help="stop the solve after this long")
     ap.add_argument("--threads", type=int, help="SOLVER_THREADS for the server (default: GTOpen's choice)")
     ap.add_argument("--estimate-only", action="store_true", help="print the tree size and exit")
+    ap.add_argument("--resume", help="continue a GTOpen save (.gtop) of this config instead of building afresh")
+    ap.add_argument("--resume-meta", help="the earlier stage's <id>.solve.json, to carry its history forward")
     args = ap.parse_args()
 
     cfg = json.load(open(args.config))
@@ -109,7 +111,7 @@ def main():
         solve["iterations"] = args.iterations
     if args.target_gap is not None:
         solve["target_gap"] = args.target_gap
-    meta = {"id": cid, "config_file": os.path.relpath(args.config, os.path.dirname(HERE)),
+    meta = {"id": cid, "config_file": os.path.relpath(os.path.abspath(args.config), os.path.dirname(os.path.dirname(HERE))),
             "gtopen_commit": gtopen_commit(gtopen), "machine": machine_info(),
             "solve_request": solve, "started_at": dt.datetime.now(dt.timezone.utc).isoformat()}
     log("machine", json.dumps(meta["machine"]))
@@ -143,7 +145,17 @@ def main():
             return
         model = cfg.get("build", {}).get("multiway_model")
         t0 = time.time()
-        built = api.call("POST", "/api/preflop/spot" + (f"?multiway_model={model}" if model else ""), cfg["game"])
+        prior = json.load(open(args.resume_meta)) if args.resume_meta else {}
+        if args.resume:
+            import shutil
+            os.makedirs(os.path.join(gtopen, "saves", "preflop"), exist_ok=True)
+            shutil.copyfile(args.resume, os.path.join(gtopen, "saves", "preflop", f"{cid}.gtop"))
+            built = api.call("POST", "/api/preflop/load", {"name": cid})
+            meta["resumed_from_iteration"] = built.get("iteration")
+            log("resumed at iteration", built.get("iteration"))
+        else:
+            built = api.call("POST", "/api/preflop/spot" + (f"?multiway_model={model}" if model else ""),
+                             cfg["game"])
         meta["build"] = built
         meta["build_seconds"] = round(time.time() - t0, 1)
         log("built", json.dumps(built), f"in {meta['build_seconds']}s")
@@ -172,9 +184,13 @@ def main():
                 log("timeout: stopping the solve")
                 api.call("POST", "/api/preflop/stop", {})
                 stopped_by_us = True
-        meta["solve_seconds"] = round(time.time() - t0, 1)
+        meta["solve_seconds"] = round(time.time() - t0, 1) + (prior.get("solve_seconds") or 0)
+        meta["stages"] = (prior.get("stages") or ([prior["solve_seconds"]] if prior.get("solve_seconds") else [])) \
+            + [round(time.time() - t0, 1)]
         meta["status"] = st
-        meta["history"] = history
+        meta["history"] = (prior.get("history") or []) + history
+        if prior.get("server_rss_peak_mb"):
+            meta["prior_server_rss_peak_mb"] = prior["server_rss_peak_mb"]
         meta["stopped_by_timeout"] = stopped_by_us
         log("solve ended:", st.get("state"), st.get("stop_reason"), "iteration", st.get("iteration"),
             "gap", st.get("gap_total"), f"in {meta['solve_seconds']}s", st.get("error") or "")
