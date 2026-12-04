@@ -208,6 +208,8 @@ def make_doc(cfg, raw, solve, game, st, nodes, flops, info, digits, prune_at, sh
         "multiway calling ranges are the least reliable part.",
         "GTOpen's own documentation: flatting ranges against an open come out tighter than full-tree "
         "solutions, and close decisions should be treated as close (mixes are approximate).",
+        "Limping is off: GTOpen's limp option is table-wide, so the small blind plays raise-or-fold "
+        "rather than the limp-heavy strategy some solvers give it.",
         "With six players there is no guarantee of a Nash equilibrium and it need not be unique; the "
         "accuracy figure measures how much any one seat could still gain by deviating.",
         f"Only decision nodes reached at least {prune_at:g} of the time are included (product of every "

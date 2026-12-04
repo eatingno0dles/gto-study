@@ -42,19 +42,19 @@ export function Home() {
           </p>
         </Link>
         <Link to="/practice" className="panel pillar">
-          <span className="tag tag-warn">In progress</span>
+          <span className="tag tag-good">Preflop ready</span>
           <h3>Practice</h3>
           <p>
-            A preflop trainer that deals you hands in real spots, grades each answer against the solved strategy and
-            brings back the hands you miss. It opens when the solved ranges are published. Postflop drills come next.
+            A preflop trainer that deals you hands in real spots, grades each answer by the EV it loses against the
+            solved strategy and brings back the hands you miss. Postflop drills come next.
           </p>
         </Link>
         <Link to="/solver" className="panel pillar">
-          <span className="tag tag-warn">In progress</span>
+          <span className="tag tag-good">Preflop ready</span>
           <h3>Solver</h3>
           <p>
-            Click through solved 6-max preflop ranges on a strategy grid, hand by hand. The ranges are being generated
-            now; postflop spots and live turn and river solving come after.
+            Click through solved 6-max 100bb preflop ranges, with and without rake, on a strategy grid with the EV of
+            every action for every hand. Postflop spots and live turn and river solving come next.
           </p>
         </Link>
       </div>
