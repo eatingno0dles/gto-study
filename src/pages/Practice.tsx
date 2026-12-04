@@ -1,49 +1,36 @@
 import { Link } from '../lib/router'
+import { PreflopTrainer } from '../preflop/PreflopTrainer'
 import { Panel } from '../ui/lesson'
 
 export function Practice() {
   return (
-    <div className="page page-narrow">
+    <div className="page">
       <h1>Practice</h1>
-      <p className="muted">
-        The trainer is not built yet. It depends on a library of solved spots, which is the next piece of work after
-        the foundation course.
+      <p className="muted" style={{ maxWidth: 720 }}>
+        You are dealt a hand in a real spot and choose an action. Every answer is checked against the solved strategy,
+        hands you miss come back a few questions later, and spots you miss more often come up more.
       </p>
 
-      <Panel title="What it will do" tag={<span className="tag tag-warn">Planned</span>}>
-        <ul style={{ marginTop: 0 }}>
-          <li>
-            <strong>Three drill sizes:</strong> a single decision, one street, or a full hand from the flop to the
-            river.
-          </li>
-          <li>
-            <strong>Grading by EV lost,</strong> with a visible tolerance, so two actions that earn the same are both
-            marked correct.
-          </li>
-          <li>
-            <strong>A reason with every answer:</strong> which range has the advantage, where the threshold hand sits,
-            and a link back to the lesson.
-          </li>
-          <li>
-            <strong>Spaced review:</strong> spots you miss come back sooner, always with a fresh board and hand so you
-            learn the pattern, not the answer.
-          </li>
-          <li>
-            <strong>A weakness dashboard:</strong> EV lost per 100 decisions, broken down by street, position and pot
-            type.
-          </li>
-        </ul>
-      </Panel>
+      <h2 style={{ margin: '22px 0 12px' }}>Preflop trainer</h2>
+      <PreflopTrainer />
 
-      <Panel title="What you can practise today">
-        <p style={{ marginTop: 0 }}>
-          Every study module has unlimited practice questions with fresh numbers, three playable games (rock-paper-scissors,
-          the clairvoyance game and the AKQ game) and a ten-question quiz.
-        </p>
-        <Link to="/study" className="btn btn-primary">
-          Go to the course
-        </Link>
-      </Panel>
+      <div className="grid-2" style={{ marginTop: 24 }}>
+        <Panel title="Postflop trainer" tag={<span className="tag tag-warn">Planned</span>}>
+          <ul style={{ marginTop: 0, marginBottom: 0 }}>
+            <li>Single decisions, one street, or a full hand from the flop to the river.</li>
+            <li>Grading by EV lost, with a short reason for each answer.</li>
+            <li>Fresh boards for each review, so you learn the pattern rather than the answer.</li>
+          </ul>
+        </Panel>
+        <Panel title="Practice in the course">
+          <p style={{ marginTop: 0 }}>
+            Every study module has unlimited practice questions, playable toy games and a ten-question quiz.
+          </p>
+          <Link to="/study" className="btn">
+            Go to the course
+          </Link>
+        </Panel>
+      </div>
     </div>
   )
 }

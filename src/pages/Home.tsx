@@ -45,16 +45,16 @@ export function Home() {
           <span className="tag tag-warn">In progress</span>
           <h3>Practice</h3>
           <p>
-            Drills where you are dealt a spot and graded by how much EV your choice gives up, with missed spots coming
-            back on a schedule. Needs the solved library first.
+            A preflop trainer that deals you hands in real spots, grades each answer against the solved strategy and
+            brings back the hands you miss. It opens when the solved ranges are published. Postflop drills come next.
           </p>
         </Link>
         <Link to="/solver" className="panel pillar">
           <span className="tag tag-warn">In progress</span>
           <h3>Solver</h3>
           <p>
-            Browse solved spots on a strategy grid and run your own turn and river solves. The solver engine is being
-            tested now.
+            Click through solved 6-max preflop ranges on a strategy grid, hand by hand. The ranges are being generated
+            now; postflop spots and live turn and river solving come after.
           </p>
         </Link>
       </div>

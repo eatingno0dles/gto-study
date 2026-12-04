@@ -127,6 +127,16 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6']) {
   await page.screenshot({ path: `${OUT}/${id}.png`, fullPage: true })
 }
 
+// Solver and trainer: either the solved ranges load, or the page says they are not generated yet.
+for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has-text("Start ·")']]) {
+  await page.goto(`${BASE}${route}`)
+  const state = await Promise.race([
+    page.locator(ready).first().waitFor().then(() => 'data'),
+    page.getByText(/Not generated yet|Waiting for solved ranges/).waitFor().then(() => 'pending'),
+  ])
+  note(true, `${route}: renders (${state === 'data' ? 'solved ranges loaded' : 'ranges not published yet'})`)
+}
+
 // Phone width: nothing should force sideways scrolling.
 const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, colorScheme: 'light' })
 const p2 = await phone.newPage()

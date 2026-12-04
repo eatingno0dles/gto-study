@@ -18,6 +18,7 @@
   --act-raise: #e0564f;
   --act-call: #3fb37f;
   --act-fold: #4c8fd6;
+  --act-allin: #7d1420;
   --card-face: #f6f4ee;
   --card-ink: #16181b;
   --suit-c: #16181b;
@@ -1023,4 +1024,177 @@ a.pillar:hover {
   .seat {
     width: 52px;
   }
+}
+
+/* ---------- Solver: strategy grid and navigation ---------- */
+
+.solver-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(280px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .solver-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sgrid {
+  display: grid;
+  grid-template-columns: repeat(13, 1fr);
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  width: 100%;
+  max-width: 600px;
+  aspect-ratio: 1;
+}
+.scell {
+  position: relative;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  background: var(--surface-2);
+  cursor: pointer;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.scell.out {
+  background: var(--bg);
+}
+.scell.sel {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+  z-index: 1;
+}
+.scell:hover {
+  outline: 2px solid var(--muted);
+  outline-offset: -2px;
+  z-index: 1;
+}
+.sfill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+}
+.sfill > i {
+  flex-basis: 0;
+  min-width: 0;
+}
+.scell > b {
+  position: relative;
+  font-size: clamp(0.5rem, 1.5vw, 0.74rem);
+  font-weight: 650;
+  color: #fff;
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.75);
+}
+.scell.out > b {
+  color: var(--faint);
+  text-shadow: none;
+}
+
+.line-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.line-step {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.line-step b {
+  font-weight: 650;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.line-step.fold {
+  color: var(--faint);
+}
+.line-step.current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.act-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.act-filter {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 14px 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+  font: inherit;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.act-filter:hover,
+.act-row.on .act-filter {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+.swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  vertical-align: -1px;
+}
+
+/* ---------- Trainer ---------- */
+
+.chip {
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.chip.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.trainer-q {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.act-btn {
+  border-width: 2px;
+  min-width: 110px;
+}
+.act-btn.chosen {
+  background: var(--surface);
+  box-shadow: 0 0 0 2px var(--text) inset;
+}
+.act-btn:disabled {
+  opacity: 1;
+  cursor: default;
 }

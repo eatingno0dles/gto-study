@@ -28,17 +28,18 @@ export default function App() {
   }, [settings.theme, settings.fourColour])
 
   // A new page starts at the top, as it would with full page loads.
+  const path = route.split('?')[0]
   useEffect(() => {
     window.scrollTo(0, 0)
-  }, [route])
+  }, [path])
 
-  const section = '/' + (route.split('/')[1] ?? '')
+  const section = '/' + (path.split('/')[1] ?? '')
   let page
   if (route === '/') page = <Home />
   else if (route === '/study') page = <StudyIndex />
   else if (route.startsWith('/study/')) page = <ModulePage id={route.slice('/study/'.length)} />
   else if (route === '/practice') page = <Practice />
-  else if (route === '/solver') page = <Solver />
+  else if (route === '/solver' || route.startsWith('/solver?')) page = <Solver />
   else if (route === '/settings') page = <Settings />
   else
     page = (
