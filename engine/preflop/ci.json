@@ -1,5 +1,6 @@
 {
   "configs": ["6max-100bb-nl", "6max-100bb-rake"],
-  "iterations": 100,
+  "iterations": null,
+  "threads": 4,
   "estimate_only": false
 }

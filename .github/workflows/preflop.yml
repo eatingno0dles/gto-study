@@ -17,6 +17,9 @@ on:
         description: Only print the tree size
         type: boolean
         default: false
+      threads:
+        description: SOLVER_THREADS for GTOpen (blank = engine/preflop/ci.json)
+        default: ''
   push:
     branches: [preflop-gen]
     paths:
@@ -37,6 +40,7 @@ jobs:
       configs: ${{ steps.plan.outputs.configs }}
       iterations: ${{ steps.plan.outputs.iterations }}
       estimate_only: ${{ steps.plan.outputs.estimate_only }}
+      threads: ${{ steps.plan.outputs.threads }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
@@ -44,6 +48,7 @@ jobs:
           IN_CONFIGS: ${{ inputs.configs }}
           IN_ITERATIONS: ${{ inputs.iterations }}
           IN_ESTIMATE: ${{ inputs.estimate_only }}
+          IN_THREADS: ${{ inputs.threads }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
@@ -52,13 +57,16 @@ jobs:
               configs = [c.strip() for c in os.environ["IN_CONFIGS"].split(",") if c.strip()]
               iterations = os.environ.get("IN_ITERATIONS", "").strip()
               estimate = os.environ.get("IN_ESTIMATE") == "true"
+              threads = os.environ.get("IN_THREADS", "").strip() or ci.get("threads") or ""
           else:
               configs, iterations, estimate = ci["configs"], ci.get("iterations") or "", ci.get("estimate_only", False)
+              threads = ci.get("threads") or ""
           for c in configs:
               assert os.path.exists(f"engine/preflop/configs/{c}.json"), c
           print("configs=" + json.dumps(configs))
           print(f"iterations={iterations}")
           print(f"estimate_only={'true' if estimate else 'false'}")
+          print(f"threads={threads}")
           PY
           cat "$GITHUB_OUTPUT"
 
@@ -101,10 +109,12 @@ jobs:
         env:
           ITER: ${{ needs.plan.outputs.iterations }}
           EST: ${{ needs.plan.outputs.estimate_only }}
+          THREADS: ${{ needs.plan.outputs.threads }}
         run: |
           extra=""
           [ -n "$ITER" ] && extra="$extra --iterations $ITER"
           [ "$EST" = "true" ] && extra="$extra --estimate-only"
+          [ -n "$THREADS" ] && extra="$extra --threads $THREADS"
           python3 engine/preflop/run.py --config engine/preflop/configs/${{ matrix.config }}.json \
             --gtopen gtopen --out out --timeout-min 300 $extra
       - name: Pack extras

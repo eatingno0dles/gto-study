@@ -180,7 +180,7 @@ def main():
 
 
 def make_doc(cfg, raw, solve, game, st, nodes, flops, info, digits, prune_at, shrunk):
-    rake = {"pct": game.get("rake_pct", 0), "capBb": game.get("rake_cap", 0),
+    rake = {"pct": num(game.get("rake_pct", 0)), "capBb": num(game.get("rake_cap", 0)),
             "noFlopNoDrop": bool(game.get("no_flop_no_drop", True))}
     gap = st.get("gap_total")
     settings = {
