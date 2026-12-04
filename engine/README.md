@@ -1,5 +1,7 @@
 # engine — solver proof run
 
+Results from the GitHub-runner flop benchmarks are in [BENCHMARKS.md](BENCHMARKS.md).
+
 Native pre-solve CLI and single-threaded WASM re-solver, both built on
 [b-inary/postflop-solver](https://github.com/b-inary/postflop-solver) (AGPL-3.0-or-later),
 pinned to upstream commit `9d1509fe5077d019825f833eed04b16d342dfda1` (2023-10-01, unmodified).
