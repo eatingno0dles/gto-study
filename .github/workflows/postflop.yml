@@ -129,8 +129,9 @@ jobs:
       - name: Previous index from R2 (to merge)
         if: env.R2_ACCOUNT_ID != ''
         run: |
+          acct=$(printf '%s' "$R2_ACCOUNT_ID" | tr -d '[:space:]')
           aws s3 cp "s3://$R2_BUCKET/postflop/v1/$SPOT/index.json" previous-index.json \
-            --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" || echo "no previous index"
+            --endpoint-url "https://$acct.r2.cloudflarestorage.com" || echo "no previous index"
       - name: Index
         run: |
           mkdir -p "out/$SPOT"
@@ -165,13 +166,15 @@ jobs:
         if: env.R2_ACCOUNT_ID != ''
         run: |
           set -euo pipefail
-          ep="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          acct=$(printf '%s' "$R2_ACCOUNT_ID" | tr -d '[:space:]')
+          ep="https://$acct.r2.cloudflarestorage.com"
           dest="s3://$R2_BUCKET/postflop/v1/$SPOT"
           aws s3 cp "out/$SPOT" "$dest" --recursive --endpoint-url "$ep" \
             --exclude '*' --include '*.bin.zst' \
             --content-type application/octet-stream --cache-control 'public, max-age=604800'
           aws s3 cp "out/$SPOT/index.json" "$dest/index.json" --endpoint-url "$ep" \
             --content-type application/json --cache-control 'public, max-age=300'
+          # Only postflop/v1/<spot>/ is written; nothing else in the bucket is touched.
           echo "Published: $R2_PUBLIC_URL/postflop/v1/$SPOT/index.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: R2 upload skipped
         if: env.R2_ACCOUNT_ID == ''
