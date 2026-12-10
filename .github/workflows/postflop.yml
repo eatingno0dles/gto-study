@@ -1,0 +1,178 @@
+name: Postflop library
+
+# Solves the flops of one postflop spot with the real preflop ranges, exports flop and turn
+# strategies (engine/postflop/FORMAT.md), validates them, and publishes them to Cloudflare R2
+# when the R2 secrets are set. Without the secrets the files are only kept as a workflow artifact.
+#
+# A push to postflop-gen that changes the pipeline runs the small proof batch. Larger runs are
+# started by hand (workflow_dispatch, once this file is on the default branch).
+
+on:
+  workflow_dispatch:
+    inputs:
+      spot:
+        description: Spot id from engine/postflop/spots.json
+        default: srp-btn-bb
+      set:
+        description: proof, full, or a comma-separated list of flops
+        default: proof
+      jobs:
+        description: Parallel solve jobs (this account runs about 5 at once)
+        default: '5'
+  push:
+    branches: [postflop-gen]
+    paths:
+      - 'engine/postflop/**'
+      - '!engine/postflop/**.md'
+      - 'engine/solver-cli/**'
+      - 'engine/spot-core/**'
+      - '.github/workflows/postflop.yml'
+
+concurrency:
+  group: postflop-${{ inputs.spot || 'srp-btn-bb' }}
+  cancel-in-progress: false
+
+env:
+  SPOT: ${{ inputs.spot || 'srp-btn-bb' }}
+  FLOP_SET: ${{ inputs.set || 'proof' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Spot file from the preflop solution
+        run: python3 engine/postflop/plan.py spot --spot "$SPOT" --out "spot/$SPOT.spot"
+      - id: matrix
+        name: Split the flops into jobs
+        run: |
+          m=$(python3 engine/postflop/plan.py matrix --spot "$SPOT" --set "$FLOP_SET" --jobs "${{ inputs.jobs || '4' }}")
+          echo "$m"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spot
+          path: spot/
+
+  solve:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/target
+          key: postflop-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock', 'engine/solver-cli/src/**', 'engine/spot-core/src/**') }}
+          restore-keys: |
+            postflop-${{ runner.os }}-
+            engine-${{ runner.os }}-
+      - run: cargo build --release
+      - name: Machine
+        run: |
+          nproc
+          free -g
+      - uses: actions/download-artifact@v7
+        with:
+          name: spot
+          path: engine/out/spot
+      - name: Solve ${{ matrix.flops }}
+        run: |
+          python3 postflop/run_batch.py --spot "out/spot/$SPOT.spot" --flops "${{ matrix.flops }}" \
+            --out "out/postflop/$SPOT" --tree lean
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flops-${{ matrix.chunk }}
+          path: engine/out/postflop/
+
+  publish:
+    needs: [plan, solve]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      # Cloudflare's advice for the AWS CLI: only send and check checksums when R2 requires them.
+      AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@v7
+        with:
+          name: spot
+          path: spot
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: flops-*
+          path: out
+          merge-multiple: true
+      - name: Previous index from R2 (to merge)
+        if: env.R2_ACCOUNT_ID != ''
+        run: |
+          aws s3 cp "s3://$R2_BUCKET/postflop/v1/$SPOT/index.json" previous-index.json \
+            --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" || echo "no previous index"
+      - name: Index
+        run: |
+          mkdir -p "out/$SPOT"
+          python3 engine/postflop/build_index.py --dir "out/$SPOT" --spot-meta "spot/$SPOT.meta.json" \
+            --merge previous-index.json \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      - name: Validate
+        run: node engine/postflop/validate.mjs "out/$SPOT" --summary --allow-missing
+      - name: Summary
+        run: |
+          python3 - "out/$SPOT/index.json" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, sys
+          idx = json.load(open(sys.argv[1]))
+          print(f"### {idx['spot']['label']} ({idx['spot']['id']})\n")
+          print("| Flop | Iterations | Exploitability (% pot) | Solve | Wall | Peak RSS | File |")
+          print("|---|---|---|---|---|---|---|")
+          for f in idx["flops"]:
+              rss = f"{f['peakRssBytes'] / 2**30:.2f} GB" if f.get("peakRssBytes") else "?"
+              wall = f"{f['wallS'] / 60:.1f} min" if f.get("wallS") else "?"
+              print(f"| {f['flop']} | {f['iterations']} | {f['exploitabilityPctPot']:.3f} | {f['solveS'] / 60:.1f} min | {wall} | {rss} | {f['bytes'] / 1e6:.2f} MB |")
+          for f in idx["failed"]:
+              print(f"| {f['flop']} | failed (exit {f['exitCode']}) | | | | | |")
+          EOF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: postflop-${{ env.SPOT }}
+          path: |
+            out/${{ env.SPOT }}/*.bin.zst
+            out/${{ env.SPOT }}/*.json
+            out/${{ env.SPOT }}/logs/
+      - name: Upload to R2
+        if: env.R2_ACCOUNT_ID != ''
+        run: |
+          set -euo pipefail
+          ep="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          dest="s3://$R2_BUCKET/postflop/v1/$SPOT"
+          aws s3 cp "out/$SPOT" "$dest" --recursive --endpoint-url "$ep" \
+            --exclude '*' --include '*.bin.zst' \
+            --content-type application/octet-stream --cache-control 'public, max-age=604800'
+          aws s3 cp "out/$SPOT/index.json" "$dest/index.json" --endpoint-url "$ep" \
+            --content-type application/json --cache-control 'public, max-age=300'
+          echo "Published: $R2_PUBLIC_URL/postflop/v1/$SPOT/index.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: R2 upload skipped
+        if: env.R2_ACCOUNT_ID == ''
+        run: echo "R2 secrets are not set; the files are in the postflop-$SPOT artifact only." | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "spots": [
+    {
+      "id": "srp-btn-bb",
+      "label": "BTN opens 2.5bb, BB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/R2.5/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    }
+  ]
+}
