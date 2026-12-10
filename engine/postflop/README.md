@@ -34,8 +34,16 @@ python3 postflop/build_index.py --dir out/postflop/srp-btn-bb --spot-meta out/po
 node postflop/validate.mjs out/postflop/srp-btn-bb --summary
 ```
 
-A full single-raised-pot flop needs up to about 8 GB of free memory; add `--max-iter 2` to
-`run_batch.py` for a quick format check.
+A full single-raised-pot flop with the real BTN-vs-BB ranges needs up to about 11 GB of free memory
+(measured peak 10.7 GB on a rainbow flop); add `--max-iter 2` to `run_batch.py` for a quick format check.
+
+## Measured (proof batch, run 48671577421)
+
+Eight flops on 4-vCPU, 16 GB GitHub runners, all solved uncompressed (32-bit) to 0.26–0.30% of the
+pot in 140–280 iterations: 5.3–24.5 minutes per flop (median about 9), peak memory 6.3–6.6 GB on
+two-tone and paired flops and 10.0–10.7 GB on rainbow flops, 2.2–3.1 MB per file (20 MB for the
+batch). At that rate the 80-flop set is roughly 15 runner-hours and about 210 MB per spot. Split it
+into about 10 jobs (8 flops each) so no job nears the 6-hour limit; at most 5 run at once.
 
 ## Ranges
 

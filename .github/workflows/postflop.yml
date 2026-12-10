@@ -17,8 +17,8 @@ on:
         description: proof, full, or a comma-separated list of flops
         default: proof
       jobs:
-        description: Parallel solve jobs (this account runs about 5 at once)
-        default: '5'
+        description: Number of solve jobs to split the flops into (at most 5 run at once; keep each job to about 8 flops)
+        default: '10'
   push:
     branches: [postflop-gen]
     paths:
