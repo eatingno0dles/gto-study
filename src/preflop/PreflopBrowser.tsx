@@ -9,6 +9,7 @@ import {
   actionLabel,
   actionTotals,
   childKey,
+  drawOrder,
   fmtBb,
   loadSolution,
   outcomeOf,
@@ -36,18 +37,6 @@ function writeUrl(s: string, l: string) {
   if (l) p.set('l', l)
   // replaceState does not fire hashchange, so the page does not re-route or scroll.
   window.history.replaceState(null, '', `#/solver?${p.toString()}`)
-}
-
-/** Draw order inside a cell: all-in, then raises from largest to smallest, call, fold. */
-function drawOrder(node: PreflopNode): number[] {
-  const rank = (i: number) => {
-    const a = node.actions[i]
-    if (a.kind === 'allin') return 0
-    if (a.kind === 'raise') return 1 + 1 / (1 + (a.toBb ?? 0))
-    if (a.kind === 'call') return 3
-    return 4
-  }
-  return node.actions.map((_, i) => i).sort((x, y) => rank(x) - rank(y))
 }
 
 const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`

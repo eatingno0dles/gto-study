@@ -227,7 +227,7 @@ export function spotKey(s: PreflopSolution, type: SpotType, hero: string, villai
 
 // ---------- Presentation ----------
 
-export function actionLabel(a: PreflopAction, node: PreflopNode): string {
+export function actionLabel(a: PreflopAction, node: Pick<PreflopNode, 'toCallBb'>): string {
   switch (a.kind) {
     case 'fold':
       return 'Fold'
@@ -241,7 +241,7 @@ export function actionLabel(a: PreflopAction, node: PreflopNode): string {
 }
 
 /** The action as part of a sentence: "folds", "calls", "raises to 2.5bb", "goes all-in". */
-export function actionVerb(a: PreflopAction, node: PreflopNode): string {
+export function actionVerb(a: PreflopAction, node: Pick<PreflopNode, 'toCallBb'>): string {
   switch (a.kind) {
     case 'fold':
       return 'folds'
@@ -257,7 +257,7 @@ export function actionVerb(a: PreflopAction, node: PreflopNode): string {
 export const fmtBb = (x: number) => `${Number(x.toFixed(2))}bb`
 
 /** Fold blue, call green, raises red getting darker with size, all-in the darkest. */
-export function actionColours(node: PreflopNode): string[] {
+export function actionColours(node: Pick<PreflopNode, 'actions'>): string[] {
   const raises = node.actions.filter((a) => a.kind === 'raise').map((a) => a.toBb ?? 0)
   const sorted = [...new Set(raises)].sort((x, y) => x - y)
   return node.actions.map((a) => {
@@ -268,4 +268,16 @@ export function actionColours(node: PreflopNode): string[] {
     const t = sorted.length > 1 ? i / (sorted.length - 1) : 0
     return `color-mix(in srgb, var(--act-raise) ${Math.round(100 - t * 35)}%, #5a0f12)`
   })
+}
+
+/** Draw order inside a grid cell: all-in, then raises from largest to smallest, call, fold. */
+export function drawOrder(node: Pick<PreflopNode, 'actions'>): number[] {
+  const rank = (i: number) => {
+    const a = node.actions[i]
+    if (a.kind === 'allin') return 0
+    if (a.kind === 'raise') return 1 + 1 / (1 + (a.toBb ?? 0))
+    if (a.kind === 'call') return 3
+    return 4
+  }
+  return node.actions.map((_, i) => i).sort((x, y) => rank(x) - rank(y))
 }

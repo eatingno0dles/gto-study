@@ -70,9 +70,9 @@ await page.goto(`${BASE}#/settings`)
 await page.getByLabel(/Unlock every module/).check()
 await page.goto(`${BASE}#/study`)
 await page.screenshot({ path: `${OUT}/study.png`, fullPage: true })
-note((await page.locator('a.module-row').count()) === 7, 'seven modules are open after unlocking')
+note((await page.locator('a.module-row').count()) === 8, 'eight modules are open after unlocking')
 
-for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6']) {
+for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']) {
   await page.goto(`${BASE}#/study/${id}`)
   await page.locator('.lesson').waitFor()
   note((await page.locator('.lesson-section').count()) >= 4, `${id}: lesson sections render`)
@@ -118,6 +118,15 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6']) {
     await play.getByRole('button', { name: 'Reveal the bot' }).click()
     note(await play.getByText(/The bot bluffed \d+% of its air hands/).isVisible(), 'm4: caller game reveals the bot')
   }
+  if (id === 'm7') {
+    const ex = page.locator('.panel', { hasText: 'Opening ranges by seat' })
+    note((await ex.locator('.scell').count()) === 169, 'm7: opening-range grid has 169 hands')
+    await ex.getByRole('button', { name: 'BTN', exact: true }).click()
+    note(await ex.getByText(/^40\.9%$/).isVisible(), 'm7: button opens 40.9%')
+    const drill = page.locator('.panel', { hasText: 'Open or fold?' })
+    await drill.getByRole('button', { name: 'Fold', exact: true }).click()
+    note(await drill.getByText(/of the time\./).first().isVisible(), 'm7: open-or-fold drill reveals the answer')
+  }
   if (id === 'm6') {
     const w = page.locator('.panel', { hasText: 'Call or fold from the big blind' }).first()
     note((await w.count()) === 1, 'm6: big-blind widget is present')
@@ -147,7 +156,7 @@ await p2.evaluate(() =>
     JSON.stringify({ version: 1, modules: {}, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
   ),
 )
-for (const id of ['m0', 'm2', 'm4', 'm5', 'm6']) {
+for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7']) {
   await p2.goto(`${BASE}#/study/${id}`)
   await p2.reload()
   await p2.locator('.lesson').waitFor()

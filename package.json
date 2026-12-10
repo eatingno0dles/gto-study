@@ -10,7 +10,8 @@
     "test": "vitest run",
     "smoke": "node scripts/smoke.mjs",
     "typecheck": "tsc -b",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "preflop:summary": "UPDATE_SUMMARY=1 vitest run src/preflop/summary.test.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

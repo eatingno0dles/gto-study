@@ -5,6 +5,7 @@ import * as m3 from './modules/m3'
 import * as m4 from './modules/m4'
 import * as m5 from './modules/m5'
 import * as m6 from './modules/m6'
+import * as m7 from './modules/m7'
 import type { StudyModule } from './types'
 
 export const MODULES: StudyModule[] = [
@@ -85,6 +86,8 @@ export const MODULES: StudyModule[] = [
     title: 'Preflop strategy',
     summary: 'Opening ranges by position, blind defence, 3-bets and 4-bets, and stack-to-pot ratio.',
     minutes: 40,
+    Lesson: m7.Lesson,
+    gate: m7.gate,
   },
   {
     id: 'm8',

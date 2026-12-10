@@ -37,8 +37,9 @@ export function Home() {
           <span className="tag tag-good">Available</span>
           <h3>Study</h3>
           <p>
-            Seven foundation modules are ready: rules, pot odds, ranges, what GTO means, toy games you can play, defence
-            frequencies and equity realization. Each ends with a quiz that unlocks the next.
+            Eight modules are ready: seven foundations (rules, pot odds, ranges, what GTO means, toy games, defence
+            frequencies and equity realization) and preflop strategy taught from solved ranges. Each ends with a quiz
+            that unlocks the next.
           </p>
         </Link>
         <Link to="/practice" className="panel pillar">
