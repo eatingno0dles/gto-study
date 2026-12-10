@@ -9,7 +9,8 @@ pinned to upstream commit `9d1509fe5077d019825f833eed04b16d342dfda1` (2023-10-01
 | Path | What |
 | --- | --- |
 | `spot-core/` | Shared wrapper: spot description, tree stats, solve loop, root-strategy extraction |
-| `solver-cli/` | Native binary (rayon + bincode + zstd features): benchmarks, export sizing, cross-check |
+| `solver-cli/` | Native binary (rayon + bincode + zstd features): benchmarks, export sizing, cross-check, `solve` for the postflop library |
+| `postflop/` | Postflop library pipeline: spot files from the preflop solution, flop subset, batch solves, export format, validator ([postflop/README.md](postflop/README.md)) |
 | `river-wasm/` | `cdylib` for `wasm32-unknown-unknown` (no rayon), wasm-bindgen API, Node driver `run-node.mjs` |
 | `spots/srp_btn_vs_bb.ranges` | Placeholder BTN-open / BB-defend ranges (benchmark only) |
 | `spots/postflop_spots.json` | Placeholder narrowed river/turn spots and bet trees for the WASM runs |

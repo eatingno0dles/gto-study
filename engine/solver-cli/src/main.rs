@@ -5,8 +5,11 @@
 //!                    [--limit-gb 4.5] [--estimate-only] [--shape-only] [--export DIR] [--save DIR]
 //!   solver-cli spot  --oop R --ip R --board B --pot N --stack N [--turn-bet ..] ...
 //!   solver-cli combos --range R --board B
+//!   solver-cli solve --spot FILE --flop Qs8h3d [--tree lean] [--target-pct 0.3] [--max-iter 1000]
+//!                    [--limit-gb 13] --out DIR      (postflop library: engine/postflop/FORMAT.md)
 
 mod export;
+mod library;
 
 use postflop_solver::*;
 use spot_core::*;
@@ -33,6 +36,19 @@ fn tree_sizes(name: &str) -> BetSizes {
 fn die(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(2)
+}
+
+fn parse_kv(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (k, v) = line.split_once('=').unwrap_or_else(|| die("bad line in spot file"));
+        map.insert(k.trim().to_string(), v.trim().to_string());
+    }
+    map
 }
 
 fn parse_ranges_file(text: &str) -> [Range; 2] {
@@ -320,10 +336,107 @@ fn cmd_spot(a: &Args) {
     );
 }
 
+/// Solves one flop of a library spot and writes `<out>/<flop>.bin.zst` (engine/postflop/FORMAT.md)
+/// and `<out>/<flop>.json` (the solve record). The spot file holds `oop`, `ip`, `pot`, `stack`
+/// (chips, 1bb = 10) as `key = value` lines.
+fn cmd_solve(a: &Args) {
+    let spot_text = std::fs::read_to_string(a.req("spot")).unwrap_or_else(|e| die(&format!("spot file: {e}")));
+    let kv = parse_kv(&spot_text);
+    let get = |k: &str| kv.get(k).unwrap_or_else(|| die(&format!("spot file has no `{k}`"))).clone();
+    let range = |k: &str| -> Range { get(k).parse().unwrap_or_else(|e: String| die(&format!("{k} range: {e}"))) };
+    let pot: i32 = get("pot").parse().unwrap_or_else(|_| die("bad pot"));
+    let stack: i32 = get("stack").parse().unwrap_or_else(|_| die("bad stack"));
+    let flop = a.req("flop");
+    let tree_name = a.get("tree").unwrap_or("lean");
+    let target_pct: f32 = a.num("target-pct", 0.3);
+    let max_iter: u32 = a.num("max-iter", 1000);
+    let limit_gb: f64 = a.num("limit-gb", 13.0);
+    let out_dir = a.req("out");
+    let sizes = tree_sizes(tree_name);
+    let spot = Spot {
+        ranges: [range("oop"), range("ip")],
+        board: parse_board(flop).unwrap_or_else(|e| die(&e)),
+        pot,
+        stack,
+        sizes: sizes.clone(),
+        add_allin_threshold: ADD_ALLIN_THRESHOLD,
+        force_allin_threshold: FORCE_ALLIN_THRESHOLD,
+        merging_threshold: MERGING_THRESHOLD,
+    };
+    if spot.board.len() != 3 {
+        die("--flop must be three cards");
+    }
+
+    let t0 = Instant::now();
+    let mut game = spot.build().unwrap_or_else(|e| die(&e));
+    let build_s = t0.elapsed().as_secs_f64();
+    let (mem_u, mem_c) = game.memory_usage();
+    let limit = (limit_gb * GB) as u64;
+    let compress = if mem_u <= limit {
+        false
+    } else if mem_c <= limit {
+        true
+    } else {
+        die(&format!("memory estimate {:.2} GB (16-bit) exceeds the {limit_gb} GB limit", mem_c as f64 / GB))
+    };
+    let hands = [game.private_cards(0).len(), game.private_cards(1).len()];
+    println!(
+        "== solve flop={flop} tree={tree_name} pot={pot} stack={stack} hands={}/{} threads={} estimate {:.2} GB ({})",
+        hands[0], hands[1], rayon::current_num_threads(),
+        (if compress { mem_c } else { mem_u }) as f64 / GB,
+        if compress { "16-bit" } else { "32-bit" },
+    );
+    game.allocate_memory(compress);
+
+    let t_solve = Instant::now();
+    let last = solve_with_progress(&mut game, max_iter, pot as f32 * target_pct / 100.0, 10, |cp| {
+        println!(
+            "  iter {:4}  exploitability {:.3}% pot  t={:.0}s",
+            cp.iteration, 100.0 * cp.exploitability / pot as f32, t_solve.elapsed().as_secs_f64()
+        );
+        true
+    });
+    let solve_s = t_solve.elapsed().as_secs_f64();
+    let pct = 100.0 * last.exploitability / pot as f32;
+
+    game.back_to_root();
+    game.cache_normalized_weights();
+    let mut ev = [0.0f32; 2];
+    let mut eq = [0.0f32; 2];
+    for p in 0..2 {
+        ev[p] = compute_average(&game.expected_values(p), game.normalized_weights(p));
+        eq[p] = compute_average(&game.equity(p), game.normalized_weights(p));
+    }
+    let root = node_strategy(&mut game);
+
+    let t_export = Instant::now();
+    let file = format!("{flop}.bin.zst");
+    let st = library::write(&mut game, pot, stack, &format!("{out_dir}/{file}"), 19);
+    let export_s = t_export.elapsed().as_secs_f64();
+
+    let record = format!(
+        "{{\"flop\":{flop:?},\"file\":{file:?},\"format\":{},\"tree\":{tree_name:?},\"sizes\":{{\"flop\":[{:?},{:?}],\"turn\":[{:?},{:?}],\"river\":[{:?},{:?}]}},\"addAllinThreshold\":{ADD_ALLIN_THRESHOLD},\"forceAllinThreshold\":{FORCE_ALLIN_THRESHOLD},\"mergingThreshold\":{MERGING_THRESHOLD},\"pot\":{pot},\"stack\":{stack},\"hands\":[{},{}],\"threads\":{},\"compressed\":{compress},\"memEstimateBytes\":{},\"buildS\":{build_s:.2},\"solveS\":{solve_s:.1},\"exportS\":{export_s:.1},\"iterations\":{},\"targetPctPot\":{target_pct},\"exploitabilityPctPot\":{pct:.4},\"reachedTarget\":{},\"ev\":[{:.4},{:.4}],\"equity\":[{:.5},{:.5}],\"root\":{{\"player\":{},\"actions\":{},\"frequencies\":{}}},\"export\":{{\"flopNodes\":{},\"turnNodes\":{},\"turnChanceNodes\":{},\"riverCuts\":{},\"terminals\":{},\"cells\":{},\"rawBytes\":{},\"bytes\":{}}}}}",
+        library::VERSION,
+        sizes.flop_bet, sizes.flop_raise, sizes.turn_bet, sizes.turn_raise, sizes.river_bet, sizes.river_raise,
+        hands[0], hands[1], rayon::current_num_threads(),
+        if compress { mem_c } else { mem_u },
+        last.iteration, pct <= target_pct,
+        ev[0], ev[1], eq[0], eq[1],
+        root.player, json_strs(&root.actions), json_f32s(&root.frequencies),
+        st.flop_nodes, st.turn_nodes, st.turn_chance_nodes, st.river_cuts, st.terminals, st.cells, st.raw_bytes, st.zstd_bytes,
+    );
+    std::fs::write(format!("{out_dir}/{flop}.json"), format!("{record}\n")).expect("write record");
+    println!(
+        "done: {} iterations, exploitability {pct:.3}% pot, solve {solve_s:.0}s, export {:.2} MB ({} flop + {} turn nodes)",
+        last.iteration, st.zstd_bytes as f64 / 1e6, st.flop_nodes, st.turn_nodes
+    );
+    println!("RESULT {record}");
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() < 2 {
-        die("usage: solver-cli <ranges|bench|spot|combos> [--options]");
+        die("usage: solver-cli <ranges|bench|spot|combos|solve> [--options]");
     }
     let args = Args::parse(&argv[2..]);
     if let Some(n) = args.get("threads") {
@@ -337,6 +450,7 @@ fn main() {
         "combos" => cmd_combos(&args),
         "bench" => cmd_bench(&args),
         "spot" => cmd_spot(&args),
+        "solve" => cmd_solve(&args),
         other => die(&format!("unknown command {other:?}")),
     }
 }
