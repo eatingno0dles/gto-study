@@ -281,3 +281,45 @@ export function drawOrder(node: Pick<PreflopNode, 'actions'>): number[] {
   }
   return node.actions.map((_, i) => i).sort((x, y) => rank(x) - rank(y))
 }
+
+// ---------- Table view ----------
+
+export interface SeatState {
+  player: string
+  /** Chips put in the pot so far, including the blind. */
+  investedBb: number
+  stackBb: number
+  folded: boolean
+  /** The player's most recent action on this line, if any. */
+  last?: { action: PreflopAction; node: PreflopNode }
+}
+
+/** Where every player stands at a node: chips in, stack left, folded or not, and their last action. */
+export function tableState(s: PreflopSolution, key: string): { seats: SeatState[]; potBb: number } {
+  const [sb, bb] = s.blindsBb
+  const n = s.players.length
+  // Bets are tracked apart from antes: a raise "to X" means X in front of the player, antes aside.
+  const bet = s.players.map((_, i) => (i === n - 2 ? sb : i === n - 1 ? bb : 0))
+  const seats: SeatState[] = s.players.map((p, i) => ({
+    player: p,
+    investedBb: s.anteBb + bet[i],
+    stackBb: s.stackBb - s.anteBb - bet[i],
+    folded: false,
+  }))
+  let toMatch = bb
+  for (const step of stepsOf(s, key)) {
+    const i = s.players.indexOf(step.node.actor)
+    const st = seats[i]
+    const a = step.action
+    const maxBet = s.stackBb - s.anteBb
+    if (a.kind === 'fold') st.folded = true
+    else {
+      bet[i] = Math.min(maxBet, a.kind === 'call' ? toMatch : a.kind === 'allin' ? maxBet : (a.toBb ?? toMatch))
+      toMatch = Math.max(toMatch, bet[i])
+      st.investedBb = s.anteBb + bet[i]
+      st.stackBb = s.stackBb - st.investedBb
+    }
+    st.last = { action: a, node: step.node }
+  }
+  return { seats, potBb: seats.reduce((sum, x) => sum + x.investedBb, 0) }
+}

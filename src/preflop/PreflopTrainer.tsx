@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { pick } from '../poker/cards'
 import { HAND_CLASSES, classCombos } from '../poker/range'
-import { Cards } from '../ui/cards'
 import { Segmented, Stat } from '../ui/controls'
 import { Panel } from '../ui/lesson'
 import {
@@ -16,6 +15,7 @@ import {
   type PreflopSolution,
   type SpotType,
 } from './data'
+import { PreflopTable } from './PreflopTable'
 import { StrategyGrid } from './StrategyGrid'
 import {
   EV_BANDS,
@@ -277,31 +277,31 @@ function Trainer({ sol }: { sol: PreflopSolution }) {
         title={describeSpot(q.spot)}
         tag={<span className={`tag${q.review ? ' tag-warn' : ''}`}>{q.review ? 'Review of a miss' : SPOT_LABEL[q.spot.type]}</span>}
       >
-        <div className="trainer-q">
-          <div>
-            <Cards cards={q.cards} size="lg" />
-            <div className="muted small" style={{ marginTop: 6 }}>
-              {HAND_CLASSES[q.hand].name}
-            </div>
-          </div>
-          <div className="stack" style={{ gap: 4 }}>
-            <div>
-              {action.length === 0
-                ? `Folded to you in the ${q.spot.hero}.`
-                : action.map((st, i) => (
-                    <span key={i}>
-                      {i > 0 ? ', ' : ''}
-                      {st.node.actor} {actionVerb(st.action, st.node)}
-                    </span>
-                  ))}
-              {action.length > 0 ? '. Everyone else folds.' : ''}
-            </div>
-            <div className="muted small">
-              Pot {fmtBb(node.potBb)}
-              {node.toCallBb > 0 ? ` · ${fmtBb(node.toCallBb)} to call` : ''} · {sol.stackBb}bb stacks
-            </div>
-          </div>
-        </div>
+        <PreflopTable
+          sol={sol}
+          lineKey={q.spot.key}
+          hero={q.spot.hero}
+          cards={q.cards}
+          chosen={answer ? node.actions[answer.action] : undefined}
+        />
+        <p className="trainer-story">
+          <span>
+            You hold <strong>{HAND_CLASSES[q.hand].name}</strong> in the {q.spot.hero}.{' '}
+          </span>
+          {action.length === 0
+            ? 'Everyone before you has folded.'
+            : action.map((st, i) => (
+                <span key={i}>
+                  {i > 0 ? ', ' : ''}
+                  {st.node.actor} {actionVerb(st.action, st.node)}
+                </span>
+              ))}
+          {action.length > 0 ? '. ' : ''}
+          <span className="muted">
+            Pot {fmtBb(node.potBb)}
+            {node.toCallBb > 0 ? ` · ${fmtBb(node.toCallBb)} to call` : ''}
+          </span>
+        </p>
 
         <div className="btn-row" style={{ marginTop: 14 }}>
           {node.actions.map((a, i) => {

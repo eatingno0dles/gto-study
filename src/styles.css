@@ -1198,3 +1198,181 @@ a.pillar:hover {
   opacity: 1;
   cursor: default;
 }
+
+/* ---------- Trainer table ---------- */
+
+.ftable {
+  position: relative;
+  width: 100%;
+  max-width: 620px;
+  aspect-ratio: 16 / 10;
+  margin: 4px auto 0;
+  font-size: 0.85rem;
+}
+.ftable-felt {
+  position: absolute;
+  inset: 16% 11% 18%;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, #237553 0%, #17553b 70%, #124530 100%);
+  border: 7px solid #3a2a1c;
+  box-shadow:
+    inset 0 0 36px rgba(0, 0, 0, 0.4),
+    0 6px 18px rgba(0, 0, 0, 0.25);
+}
+.ftable-pot {
+  position: absolute;
+  left: 50%;
+  top: 48%;
+  transform: translate(-50%, -50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.32);
+  color: #f2f7f4;
+  white-space: nowrap;
+}
+.muted-on-felt {
+  color: rgba(242, 247, 244, 0.7);
+}
+.fseat {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  z-index: 2;
+}
+.fseat-cards {
+  display: flex;
+  gap: 2px;
+  height: 2.2em;
+  margin-bottom: -0.5em;
+  font-size: 0.8rem;
+}
+.fseat-cards .pcard {
+  width: 1.75em;
+  height: 2.45em;
+}
+.fseat.hero .fseat-cards {
+  font-size: 1.05rem;
+  height: 2.6em;
+  margin-bottom: -0.35em;
+}
+.fseat.hero .fseat-cards .pcard {
+  width: 2.1em;
+  height: 2.9em;
+}
+.fseat-box {
+  position: relative;
+  min-width: 76px;
+  padding: 5px 8px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: center;
+  line-height: 1.15;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+.fseat-box b {
+  display: block;
+  font-size: 0.9rem;
+}
+.fseat-box .num {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.fseat.hero .fseat-box {
+  border-color: var(--accent);
+}
+.fseat.to-act .fseat-box {
+  box-shadow:
+    0 0 0 3px var(--accent-soft),
+    0 0 14px var(--accent);
+  animation: fseat-pulse 1.6s ease-in-out infinite;
+}
+@keyframes fseat-pulse {
+  50% {
+    box-shadow:
+      0 0 0 3px var(--accent-soft),
+      0 0 4px var(--accent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fseat.to-act .fseat-box {
+    animation: none;
+  }
+}
+.fseat.folded .fseat-box {
+  opacity: 0.45;
+}
+.fseat-act {
+  margin-top: 3px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #fff;
+  background: var(--faint);
+  white-space: nowrap;
+}
+.fseat-act.waiting {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+}
+.fbet {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px 1px 2px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #f2f7f4;
+  font-size: 0.75rem;
+  font-weight: 650;
+  white-space: nowrap;
+  z-index: 1;
+}
+.fchip {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #d9b44a;
+  border: 3px dashed #fff8;
+  box-sizing: border-box;
+}
+.fdealer {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #f7f7f2;
+  color: #222;
+  font-size: 0.7rem;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  z-index: 1;
+}
+@media (max-width: 640px) {
+  .ftable {
+    aspect-ratio: 1 / 1;
+    font-size: 0.75rem;
+  }
+  .ftable-felt {
+    inset: 14% 13% 17%;
+  }
+  .fseat-box {
+    min-width: 58px;
+    padding: 4px 5px 3px;
+  }
+}
+.trainer-story {
+  text-align: center;
+  margin: 8px auto 0;
+  max-width: 620px;
+}
