@@ -16,7 +16,7 @@ export function Solver() {
 
       <h2 style={{ margin: '32px 0 6px' }}>Postflop</h2>
       <p className="muted" style={{ maxWidth: 720, marginTop: 0 }}>
-        Solved flops for single-raised pots, with the ranges taken from the preflop solution above. Click through the flop
+        Solved flops for four common heads-up pots (three single-raised, one 3-bet), with the ranges taken from the preflop solution above. Click through the flop
         and turn from the library; rivers are solved live in your browser. Colours: <span style={{ color: 'var(--act-raise)' }}>red bets and raises</span> (darker for bigger),{' '}
         <span style={{ color: 'var(--act-call)' }}>green checks and calls</span>,{' '}
         <span style={{ color: 'var(--act-fold)' }}>blue folds</span>.

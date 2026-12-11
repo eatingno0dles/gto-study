@@ -54,7 +54,12 @@ export interface PfIndex {
 }
 
 /** The spots the site knows about. */
-export const PF_SPOTS: { id: string; label: string }[] = [{ id: 'srp-btn-bb', label: 'BTN opens, BB calls' }]
+export const PF_SPOTS: { id: string; label: string }[] = [
+  { id: 'srp-btn-bb', label: 'BTN opens, BB calls' },
+  { id: 'srp-co-bb', label: 'CO opens, BB calls' },
+  { id: 'srp-sb-bb', label: 'SB opens, BB calls' },
+  { id: '3bp-bb-btn', label: 'BTN opens, BB 3-bets, BTN calls' },
+]
 
 const indexCache = new Map<string, Promise<PfIndex>>()
 const fileCache = new Map<string, Promise<PfFile>>()

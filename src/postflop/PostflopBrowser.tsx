@@ -78,7 +78,7 @@ type Load<T> = { state: 'loading' } | { state: 'error'; message: string } | { st
 
 export function PostflopBrowser() {
   const [initial] = useState(readUrl)
-  const spot = PF_SPOTS.some((s) => s.id === initial.pf) ? initial.pf : PF_SPOTS[0].id
+  const [spot, setSpot] = useState(PF_SPOTS.some((s) => s.id === initial.pf) ? initial.pf : PF_SPOTS[0].id)
   const [index, setIndex] = useState<Load<PfIndex>>({ state: 'loading' })
   const [weights, setWeights] = useState<[number[], number[]] | null>(null)
   const [flop, setFlop] = useState<string | null>(initial.f)
@@ -91,6 +91,15 @@ export function PostflopBrowser() {
     setPicks((n) => n + 1)
   }
   const box = useRef<HTMLDivElement>(null)
+  // Every spot solves the same 80 flops, so a chosen flop carries over to the new spot.
+  const changeSpot = (id: string) => {
+    if (id === spot) return
+    setSpot(id)
+    setIndex({ state: 'loading' })
+    setWeights(null)
+    setPicks((n) => n + 1)
+    writeUrl(id, flop, [])
+  }
 
   useEffect(() => {
     let live = true
@@ -159,6 +168,7 @@ export function PostflopBrowser() {
 
   return (
     <div ref={box} className="stack" style={{ gap: 14 }}>
+      <SpotPicker spot={spot} onChange={changeSpot} />
       {index.state === 'loading' && <p className="muted">Loading the flop library…</p>}
       {index.state === 'error' && (
         <Panel title="Flop library unavailable">
@@ -202,6 +212,18 @@ export function PostflopBrowser() {
           <LibraryInfo index={index.data} />
         </>
       )}
+    </div>
+  )
+}
+
+function SpotPicker({ spot, onChange }: { spot: string; onChange: (id: string) => void }) {
+  return (
+    <div className="segmented" role="group" aria-label="Postflop spot" style={{ alignSelf: 'flex-start' }}>
+      {PF_SPOTS.map((s) => (
+        <button key={s.id} aria-pressed={s.id === spot} onClick={() => onChange(s.id)}>
+          {s.label}
+        </button>
+      ))}
     </div>
   )
 }
