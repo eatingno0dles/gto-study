@@ -70,9 +70,9 @@ await page.goto(`${BASE}#/settings`)
 await page.getByLabel(/Unlock every module/).check()
 await page.goto(`${BASE}#/study`)
 await page.screenshot({ path: `${OUT}/study.png`, fullPage: true })
-note((await page.locator('a.module-row').count()) === 9, 'nine modules are open after unlocking')
+note((await page.locator('a.module-row').count()) === 10, 'ten modules are open after unlocking')
 
-for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']) {
+for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']) {
   await page.goto(`${BASE}#/study/${id}`)
   await page.locator('.lesson').waitFor()
   note((await page.locator('.lesson-section').count()) >= 4, `${id}: lesson sections render`)
@@ -117,6 +117,13 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']) {
     }
     await play.getByRole('button', { name: 'Reveal the bot' }).click()
     note(await play.getByText(/The bot bluffed \d+% of its air hands/).isVisible(), 'm4: caller game reveals the bot')
+  }
+  if (id === 'm9') {
+    const menus = page.locator('.panel', { hasText: 'One river, four size menus' })
+    note((await menus.locator('tbody tr').count()) >= 4, 'm9: river size-menu table renders')
+    const geo = page.locator('.panel', { hasText: 'Geometric bet size' })
+    await geo.getByRole('button', { name: '3-bet pot, flop' }).click()
+    note(await geo.getByText('57%').isVisible(), 'm9: geometric calculator gives 57% for a 3-bet pot')
   }
   if (id === 'm8') {
     const ex = page.locator('.panel', { hasText: 'Flop explorer' })
@@ -230,7 +237,7 @@ await p2.evaluate(() =>
     JSON.stringify({ version: 1, modules: {}, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
   ),
 )
-for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8']) {
+for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']) {
   await p2.goto(`${BASE}#/study/${id}`)
   await p2.reload()
   await p2.locator('.lesson').waitFor()

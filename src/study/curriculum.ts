@@ -7,6 +7,7 @@ import * as m5 from './modules/m5'
 import * as m6 from './modules/m6'
 import * as m7 from './modules/m7'
 import * as m8 from './modules/m8'
+import * as m9 from './modules/m9'
 import type { StudyModule } from './types'
 
 export const MODULES: StudyModule[] = [
@@ -107,6 +108,8 @@ export const MODULES: StudyModule[] = [
     title: 'Bet sizing',
     summary: 'Polar and merged bets, geometric sizing, overbets, and starting with one good size.',
     minutes: 30,
+    Lesson: m9.Lesson,
+    gate: m9.gate,
   },
   {
     id: 'm10',
