@@ -1,5 +1,5 @@
 import { PreflopBrowser } from '../preflop/PreflopBrowser'
-import { Panel } from '../ui/lesson'
+import { PostflopBrowser } from '../postflop/PostflopBrowser'
 
 export function Solver() {
   return (
@@ -14,18 +14,14 @@ export function Solver() {
 
       <PreflopBrowser />
 
-      <div style={{ marginTop: 24 }}>
-        <Panel title="Postflop" tag={<span className="tag tag-warn">Planned</span>}>
-          <ul style={{ marginTop: 0, marginBottom: 0 }}>
-            <li>
-              A library of solved flops for the most common pots, measured at 4–10 minutes per flop on free build
-              machines with one bet size on the turn and river.
-            </li>
-            <li>Rivers re-solved in your browser when you reach them: tests put that at under a tenth of a second.</li>
-            <li>Every solution will show its ranges, bet sizes, stack depth and accuracy.</li>
-          </ul>
-        </Panel>
-      </div>
+      <h2 style={{ margin: '32px 0 6px' }}>Postflop</h2>
+      <p className="muted" style={{ maxWidth: 720, marginTop: 0 }}>
+        Solved flops for single-raised pots, with the ranges taken from the preflop solution above. Click through the flop
+        and turn. Colours: <span style={{ color: 'var(--act-raise)' }}>red bets and raises</span> (darker for bigger),{' '}
+        <span style={{ color: 'var(--act-call)' }}>green checks and calls</span>,{' '}
+        <span style={{ color: 'var(--act-fold)' }}>blue folds</span>.
+      </p>
+      <PostflopBrowser />
     </div>
   )
 }

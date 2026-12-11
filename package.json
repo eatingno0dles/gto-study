@@ -14,6 +14,7 @@
     "preflop:summary": "UPDATE_SUMMARY=1 vitest run src/preflop/summary.test.ts"
   },
   "dependencies": {
+    "fzstd": "0.1.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

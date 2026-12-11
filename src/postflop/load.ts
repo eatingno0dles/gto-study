@@ -1,0 +1,96 @@
+import { decompress } from 'fzstd'
+import { decodeFile, type PfFile } from './format'
+
+// The postflop library lives in Cloudflare R2 (too large for GitHub Pages). See engine/postflop/FORMAT.md.
+
+export const LIBRARY_BASE = 'https://pub-b7eb2b889e3440198eb96f5702e7d1e7.r2.dev/postflop/v1'
+
+export interface PfSpot {
+  id: string
+  label: string
+  preflop: string
+  line: string
+  oop: string
+  ip: string
+  potBb: number
+  stackBb: number
+  reach: number
+}
+
+export interface PfFlopRecord {
+  flop: string
+  file: string
+  bytes: number
+  rawBytes: number
+  stratum: string
+  share: number
+  hands: [number, number]
+  iterations: number
+  exploitabilityPctPot: number
+  reachedTarget: boolean
+  compressed: boolean
+}
+
+export interface PfIndex {
+  version: number
+  format: number
+  spot: PfSpot
+  settings: {
+    tree: string
+    sizes: Record<string, string[]>
+    targetPctPot: number
+    pot: number
+    stack: number
+    chipsPerBb: number
+  }
+  solver: { name: string; repo?: string; commit?: string }
+  flopSet: { count: number; classes: number }
+  generatedAt?: string
+  runUrl?: string
+  flops: PfFlopRecord[]
+}
+
+/** The spots the site knows about. */
+export const PF_SPOTS: { id: string; label: string }[] = [{ id: 'srp-btn-bb', label: 'BTN opens, BB calls' }]
+
+const indexCache = new Map<string, Promise<PfIndex>>()
+const fileCache = new Map<string, Promise<PfFile>>()
+
+function cached<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> {
+  let p = cache.get(key)
+  if (!p) {
+    p = make()
+    // A failed load is not cached, so a retry fetches again.
+    p.catch(() => cache.delete(key))
+    cache.set(key, p)
+  }
+  return p
+}
+
+async function get(url: string): Promise<Response> {
+  let r: Response
+  try {
+    r = await fetch(url)
+  } catch {
+    throw new Error('unreachable')
+  }
+  if (r.status === 404) throw new Error('missing')
+  if (!r.ok) throw new Error(`HTTP ${r.status}`)
+  return r
+}
+
+export const loadIndex = (spot: string) =>
+  cached(indexCache, spot, async () => (await (await get(`${LIBRARY_BASE}/${spot}/index.json`)).json()) as PfIndex)
+
+export const loadFlop = (spot: string, file: string) =>
+  cached(fileCache, `${spot}/${file}`, async () => {
+    const packed = new Uint8Array(await (await get(`${LIBRARY_BASE}/${spot}/${file}`)).arrayBuffer())
+    return decodeFile(decompress(packed))
+  })
+
+export function describeLoadError(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e)
+  if (m === 'unreachable') return 'The flop library could not be reached. Check your connection and try again.'
+  if (m === 'missing') return 'This flop is not in the library yet.'
+  return `The flop could not be loaded: ${m}`
+}

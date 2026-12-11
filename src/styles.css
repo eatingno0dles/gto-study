@@ -1397,3 +1397,85 @@ a.pillar:hover {
 .why-table td:first-child {
   white-space: nowrap;
 }
+
+/* ---------- Postflop browser ---------- */
+
+.pf-board {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.turn-picker {
+  display: grid;
+  grid-template-columns: repeat(13, minmax(0, 1fr));
+  gap: 4px;
+  max-width: 560px;
+}
+.turn-card {
+  font: inherit;
+  font-weight: 700;
+  font-size: 0.85rem;
+  line-height: 1.1;
+  padding: 5px 0 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card-face);
+  color: var(--card-ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.turn-card.suit-0 {
+  color: var(--suit-c);
+}
+.turn-card.suit-1 {
+  color: var(--suit-d);
+}
+.turn-card.suit-2 {
+  color: var(--suit-h);
+}
+.turn-card.suit-3 {
+  color: var(--suit-s);
+}
+.turn-card:hover:not(:disabled) {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.turn-card:disabled {
+  opacity: 0.2;
+  cursor: default;
+}
+.combo-row {
+  display: grid;
+  grid-template-columns: auto minmax(60px, 1fr);
+  gap: 4px 10px;
+  align-items: center;
+}
+.combo-row > .small.num,
+.combo-row > .faint {
+  grid-column: 2;
+}
+.combo-row > .faint {
+  grid-row: 1;
+}
+.combo-bar {
+  display: flex;
+  height: 12px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.combo-bar > i {
+  display: block;
+  flex-basis: 0;
+}
+@media (max-width: 640px) {
+  .turn-card {
+    font-size: 0.72rem;
+    padding: 4px 0 3px;
+  }
+  .turn-picker {
+    gap: 2px;
+  }
+}

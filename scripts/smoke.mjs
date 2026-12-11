@@ -146,6 +146,37 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
   note(true, `${route}: renders (${state === 'data' ? 'solved ranges loaded' : 'ranges not published yet'})`)
 }
 
+// Postflop browser: load a flop from the R2 library, take one action and deal a turn card.
+// Skipped (not failed) when the library cannot be reached from this machine.
+{
+  await page.goto(`${BASE}#/solver`)
+  const sel = page.getByLabel('Solved flop')
+  const state = await Promise.race([
+    sel.waitFor({ timeout: 20000 }).then(() => 'index'),
+    page.getByText('Flop library unavailable').waitFor({ timeout: 20000 }).then(() => 'offline'),
+  ]).catch(() => 'offline')
+  if (state === 'offline') note(true, 'postflop: library unreachable from here, skipped')
+  else {
+    await sel.selectOption({ index: 1 })
+    const view = page.getByTestId('pf-view')
+    await view.locator('.sgrid').waitFor({ timeout: 45000 })
+    note((await view.locator('.scell').count()) === 169, 'postflop: flop loads into a 169-hand grid')
+    await view.locator('.act-row').first().getByRole('button', { name: 'Play →' }).click()
+    await view.locator('.line-step').nth(1).waitFor()
+    // Play until a turn deal appears (check-check or bet-call), then deal a turn card.
+    for (let i = 0; i < 3 && !(await view.locator('.turn-picker').count()); i++) {
+      const row = view.locator('.act-row').filter({ hasText: /^(Check|Call)/ }).first()
+      await row.getByRole('button', { name: 'Play →' }).click()
+    }
+    await view.locator('.turn-picker').waitFor()
+    await view.locator('.turn-card:not([disabled])').first().click()
+    await view.locator('.sgrid').waitFor()
+    note(await view.getByText('to act on the turn').isVisible(), 'postflop: a turn card leads to a turn decision')
+    note(page.url().includes('pl='), 'postflop: the line is kept in the URL')
+    await page.screenshot({ path: `${OUT}/postflop.png`, fullPage: true })
+  }
+}
+
 // Phone width: nothing should force sideways scrolling.
 const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, colorScheme: 'light' })
 const p2 = await phone.newPage()

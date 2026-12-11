@@ -1,0 +1,612 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { RANKS, SUIT_SYMBOLS, cardStr, makeCard, parseCards } from '../poker/cards'
+import { HAND_CLASSES } from '../poker/range'
+import { loadSolution } from '../preflop/data'
+import { StrategyGrid } from '../preflop/StrategyGrid'
+import { Cards } from '../ui/cards'
+import { Panel } from '../ui/lesson'
+import type { PfFile } from './format'
+import {
+  advance,
+  comboDetail,
+  flopClassName,
+  fmtChips,
+  followLine,
+  gridView,
+  lineTokens,
+  pfColours,
+  pfOrder,
+  type PfState,
+} from './game'
+import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
+
+// ---------- URL state: #/solver?pf=<spot>&f=<flop>&pl=<line> (shared with the preflop browser's s and l) ----------
+
+function readUrl(): { pf: string; f: string | null; pl: string[] } {
+  const q = typeof window === 'undefined' ? '' : (window.location.hash.split('?')[1] ?? '')
+  const p = new URLSearchParams(q)
+  const pl = p.get('pl')
+  return { pf: p.get('pf') ?? PF_SPOTS[0].id, f: p.get('f'), pl: pl ? pl.split('-') : [] }
+}
+
+function writeUrl(pf: string, f: string | null, pl: string[]) {
+  const p = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
+  p.set('pf', pf)
+  if (f) p.set('f', f)
+  else p.delete('f')
+  if (pl.length) p.set('pl', pl.join('-'))
+  else p.delete('pl')
+  window.history.replaceState(null, '', `#/solver?${p.toString()}`)
+}
+
+const STRATA: Record<string, string> = {
+  rainbow: 'Rainbow',
+  twotone: 'Two-tone',
+  monotone: 'Monotone',
+  'paired-twotone': 'Paired, two-tone',
+  'paired-rainbow': 'Paired, rainbow',
+  trips: 'Trips',
+}
+
+const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`
+const mb = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`
+
+/** A board written with suit symbols, for menus. */
+const boardText = (flop: string) =>
+  (flop.match(/../g) ?? []).map((c) => c[0] + SUIT_SYMBOLS['cdhs'.indexOf(c[1])]).join(' ')
+
+type Load<T> = { state: 'loading' } | { state: 'error'; message: string } | { state: 'ready'; data: T }
+
+export function PostflopBrowser() {
+  const [initial] = useState(readUrl)
+  const spot = PF_SPOTS.some((s) => s.id === initial.pf) ? initial.pf : PF_SPOTS[0].id
+  const [index, setIndex] = useState<Load<PfIndex>>({ state: 'loading' })
+  const [weights, setWeights] = useState<[number[], number[]] | null>(null)
+  const [flop, setFlop] = useState<string | null>(initial.f)
+  const [note, setNote] = useState<string | null>(null)
+  const [retry, setRetry] = useState(0)
+  // Counts picks, so choosing a flop again (even the same one) starts from the flop.
+  const [picks, setPicks] = useState(0)
+  const choose = (f: string) => {
+    setFlop(f)
+    setPicks((n) => n + 1)
+  }
+  const box = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    let live = true
+    loadIndex(spot).then(
+      (data) => live && setIndex({ state: 'ready', data }),
+      (e) => live && setIndex({ state: 'error', message: describeLoadError(e) }),
+    )
+    return () => {
+      live = false
+    }
+  }, [spot, retry])
+
+  // Range weights come from the preflop solution's flop entry for this spot's line.
+  useEffect(() => {
+    if (index.state !== 'ready') return
+    const s = index.data.spot
+    let live = true
+    loadSolution(s.preflop).then(
+      (sol) => {
+        const entry = sol.flops?.find((x) => x.line === s.line)
+        if (live && entry) setWeights([entry.ranges[s.oop], entry.ranges[s.ip]])
+      },
+      () => live && setIndex({ state: 'error', message: 'The preflop ranges for this spot could not be loaded.' }),
+    )
+    return () => {
+      live = false
+    }
+  }, [index])
+
+  // A shared link opens straight on the postflop browser.
+  useEffect(() => {
+    if (initial.f) box.current?.scrollIntoView({ block: 'start' })
+  }, [initial.f])
+
+  const pickTyped = async (text: string) => {
+    let cards: number[]
+    try {
+      cards = parseCards(text)
+    } catch {
+      setNote('Type three cards, for example "Ah Kd 7c".')
+      return
+    }
+    if (cards.length !== 3 || new Set(cards).size !== 3) {
+      setNote('Type three different cards, for example "Ah Kd 7c".')
+      return
+    }
+    const flops = (await import('../../engine/postflop/flops.json')).default as { represents: Record<string, string> }
+    const name = flopClassName(cards)
+    const solved = flops.represents[name]
+    if (!solved) {
+      setNote('That flop could not be matched.')
+      return
+    }
+    const typed = cards.map(cardStr).join(' ')
+    setNote(
+      solved === name
+        ? `${typed} is solved: it is the same flop as ${boardText(solved)} with the suits renamed, so the strategy is identical.`
+        : `${typed} is not one of the 80 solved flops. Showing the closest solved flop, ${boardText(solved)}, which stands in for it (same board type, nearby ranks). Strategies on the two boards are similar but not identical.`,
+    )
+    choose(solved)
+  }
+
+  return (
+    <div ref={box} className="stack" style={{ gap: 14 }}>
+      {index.state === 'loading' && <p className="muted">Loading the flop library…</p>}
+      {index.state === 'error' && (
+        <Panel title="Flop library unavailable">
+          <p className="bad" style={{ marginTop: 0 }}>
+            {index.message}
+          </p>
+          <button className="btn btn-sm" onClick={() => setRetry(retry + 1)}>
+            Try again
+          </button>
+        </Panel>
+      )}
+      {index.state === 'ready' && (
+        <>
+          <FlopPicker
+            index={index.data}
+            flop={flop}
+            onPick={(f) => {
+              setNote(null)
+              choose(f)
+            }}
+            onType={pickTyped}
+          />
+          {note && <p className="small">{note}</p>}
+          {flop && weights ? (
+            <FlopView
+              key={`${flop}-${picks}`}
+              index={index.data}
+              record={index.data.flops.find((x) => x.flop === flop) ?? null}
+              weights={weights}
+              initialLine={picks === 0 && flop === initial.f ? initial.pl : []}
+            />
+          ) : flop ? (
+            <p className="muted">Loading ranges…</p>
+          ) : (
+            <p className="muted small">
+              Pick a flop to load it. Each flop is a {mb(index.data.flops[0]?.bytes ?? 2.5e6)}-ish download holding every
+              flop and turn decision.
+            </p>
+          )}
+          <LibraryInfo index={index.data} />
+        </>
+      )}
+    </div>
+  )
+}
+
+function FlopPicker({
+  index,
+  flop,
+  onPick,
+  onType,
+}: {
+  index: PfIndex
+  flop: string | null
+  onPick: (f: string) => void
+  onType: (text: string) => void
+}) {
+  const [text, setText] = useState('')
+  const groups = useMemo(() => {
+    const m = new Map<string, PfFlopRecord[]>()
+    for (const f of index.flops) m.set(f.stratum, [...(m.get(f.stratum) ?? []), f])
+    return [...m.entries()]
+  }, [index])
+  return (
+    <Panel title={index.spot.label} tag={<span className="tag">{index.flops.length} solved flops</span>}>
+      <div className="btn-row" style={{ gap: 10 }}>
+        <label className="btn-row small">
+          <span className="muted">Flop</span>
+          <select
+            className="field"
+            aria-label="Solved flop"
+            value={flop ?? ''}
+            onChange={(e) => e.target.value && onPick(e.target.value)}
+            style={{ minWidth: 150 }}
+          >
+            <option value="">Choose a flop…</option>
+            {groups.map(([stratum, list]) => (
+              <optgroup key={stratum} label={STRATA[stratum] ?? stratum}>
+                {list.map((f) => (
+                  <option key={f.flop} value={f.flop}>
+                    {boardText(f.flop)}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <button
+          className="btn btn-sm"
+          onClick={() => onPick(index.flops[Math.floor(Math.random() * index.flops.length)].flop)}
+        >
+          Random flop
+        </button>
+        <form
+          className="btn-row small"
+          onSubmit={(e) => {
+            e.preventDefault()
+            onType(text)
+          }}
+        >
+          <input
+            className="field"
+            aria-label="Any flop"
+            placeholder="Any flop, e.g. Ah Kd 7c"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            style={{ width: 170 }}
+          />
+          <button className="btn btn-sm" type="submit">
+            Find
+          </button>
+        </form>
+      </div>
+    </Panel>
+  )
+}
+
+function FlopView({
+  index,
+  record,
+  weights,
+  initialLine,
+}: {
+  index: PfIndex
+  record: PfFlopRecord | null
+  weights: [number[], number[]]
+  initialLine: string[]
+}) {
+  const [file, setFile] = useState<Load<PfFile>>({ state: 'loading' })
+  const [st, setSt] = useState<PfState | null>(null)
+  const [retry, setRetry] = useState(0)
+  const spot = index.spot
+  const players = [spot.oop, spot.ip]
+
+  useEffect(() => {
+    if (!record) return
+    let live = true
+    loadFlop(spot.id, record.file).then(
+      (f) => {
+        if (!live) return
+        setFile({ state: 'ready', data: f })
+        setSt(followLine(f, initialLine))
+      },
+      (e) => live && setFile({ state: 'error', message: describeLoadError(e) }),
+    )
+    return () => {
+      live = false
+    }
+    // The initial line is only applied on first load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spot.id, record, retry])
+
+  useEffect(() => {
+    if (st && record) writeUrl(spot.id, record.flop, lineTokens(st))
+  }, [st, record, spot.id])
+
+  if (!record) return <p className="bad">This flop is not in the library.</p>
+  if (file.state === 'loading')
+    return (
+      <p className="muted">
+        Loading {boardText(record.flop)} ({mb(record.bytes)})…
+      </p>
+    )
+  if (file.state === 'error')
+    return (
+      <Panel title="Could not load this flop">
+        <p className="bad" style={{ marginTop: 0 }}>
+          {file.message}
+        </p>
+        <button className="btn btn-sm" onClick={() => setRetry(retry + 1)}>
+          Try again
+        </button>
+      </Panel>
+    )
+  if (!st) return null
+  const f = file.data
+  const go = (n: number) => {
+    // Replay the first n steps.
+    setSt(followLine(f, lineTokens(st).slice(0, n)))
+  }
+
+  return (
+    <div className="stack" style={{ gap: 12 }} data-testid="pf-view">
+      <div className="pf-board">
+        <Cards cards={st.board} size="lg" />
+        <div className="small">
+          <div>
+            Pot <b>{fmtChips(st.pot + st.invested[0] + st.invested[1])}</b>
+            {st.invested[0] + st.invested[1] > 0 ? (
+              <span className="muted"> ({fmtChips(st.pot)} at the start of the {st.street})</span>
+            ) : null}
+          </div>
+          <div className="muted">
+            Behind: {players[0]} {fmtChips(st.stacks[0])} · {players[1]} {fmtChips(st.stacks[1])}
+          </div>
+          <div className="faint">
+            Solved to {record.exploitabilityPctPot.toFixed(2)}% of the pot in {record.iterations} iterations
+          </div>
+        </div>
+      </div>
+
+      <div className="line-bar" aria-label="Action so far">
+        <button className={`line-step${st.steps.length === 0 ? ' current' : ''}`} onClick={() => go(0)}>
+          Flop
+        </button>
+        {st.steps.map((s, i) =>
+          s.kind === 'card' ? (
+            <button key={i} className={`line-step${i === st.steps.length - 1 ? ' current' : ''}`} onClick={() => go(i + 1)}>
+              <b>Turn</b> {RANKS[s.card >> 2]}
+              {SUIT_SYMBOLS[s.card & 3]}
+            </button>
+          ) : (
+            <button
+              key={i}
+              className={`line-step${s.action.kind === 'fold' ? ' fold' : ''}${i === st.steps.length - 1 ? ' current' : ''}`}
+              onClick={() => go(i + 1)}
+            >
+              <b>{players[s.player]}</b> {s.label}
+            </button>
+          ),
+        )}
+      </div>
+
+      <NodeView key={lineTokens(st).join('-')} f={f} st={st} players={players} weights={weights} onStep={setSt} onBack={() => go(st.steps.length - 1)} />
+    </div>
+  )
+}
+
+function NodeView({
+  f,
+  st,
+  players,
+  weights,
+  onStep,
+  onBack,
+}: {
+  f: PfFile
+  st: PfState
+  players: string[]
+  weights: [number[], number[]]
+  onStep: (s: PfState) => void
+  onBack: () => void
+}) {
+  const node = st.node
+  const [selected, setSelected] = useState<number | null>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const [only, setOnly] = useState<number | null>(null)
+  const grid = useMemo(() => (node.tag === 0 ? gridView(f, st, weights[node.player]) : null), [f, st, node, weights])
+
+  if (node.tag === 3) {
+    const last = st.steps[st.steps.length - 1]
+    const folder = last?.kind === 'action' ? players[last.player] : '?'
+    const winner = last?.kind === 'action' ? players[1 - last.player] : '?'
+    return (
+      <Panel title="Hand over">
+        <p style={{ marginTop: 0 }}>
+          {folder} folds and {winner} wins the pot.
+        </p>
+        <button className="btn btn-sm" onClick={onBack}>
+          ← Back
+        </button>
+      </Panel>
+    )
+  }
+  if (node.tag === 2) {
+    return (
+      <Panel title="River" tag={<span className="tag tag-warn">Coming next</span>}>
+        <p style={{ marginTop: 0 }}>
+          The library stores the flop and turn only. Rivers will be solved in your browser when you reach them; that part
+          is being built now.
+        </p>
+        <button className="btn btn-sm" onClick={onBack}>
+          ← Back
+        </button>
+      </Panel>
+    )
+  }
+  if (node.tag === 1) {
+    const board = new Set(st.board)
+    return (
+      <Panel title="Choose the turn card">
+        <div className="turn-picker" role="group" aria-label="Turn card">
+          {[3, 2, 1, 0].map((suit) =>
+            [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map((rank) => {
+              const c = makeCard(rank, suit)
+              const ok = !board.has(c) && node.cards.includes(c)
+              return (
+                <button
+                  key={c}
+                  className={`turn-card suit-${suit}`}
+                  disabled={!ok}
+                  onClick={() => {
+                    const next = advance(f, st, { card: c })
+                    if (next) onStep(next)
+                  }}
+                  aria-label={cardStr(c)}
+                >
+                  {RANKS[rank]}
+                  <span>{SUIT_SYMBOLS[suit]}</span>
+                </button>
+              )
+            }),
+          )}
+        </div>
+      </Panel>
+    )
+  }
+
+  const colours = pfColours(node.actions)
+  const order = pfOrder(node.actions)
+  const g = grid!
+  const detail = hover ?? selected
+  const p = node.player
+  const toCall = st.invested[1 - p] - st.invested[p]
+  // The same labels as the line bar.
+  const labels = node.actions.map((a, i) => {
+    const next = advance(f, st, { action: i })
+    const step = next?.steps[next.steps.length - 1]
+    return step?.kind === 'action' ? step.label : a.kind
+  })
+
+  return (
+    <div className="solver-layout">
+      <div className="stack" style={{ gap: 10 }}>
+        <div>
+          <strong>{players[p]}</strong> to act on the {st.street}
+          {toCall > 0 ? ` · ${fmtChips(toCall)} to call` : ''}
+          <span className="muted small"> · {g.combos.toFixed(0)} combos in range</span>
+        </div>
+        <StrategyGrid
+          strategy={g.strategy}
+          colours={colours}
+          order={order}
+          reach={g.reach}
+          rangeHeight
+          only={only}
+          selected={selected}
+          onSelect={(i) => setSelected(i === selected ? null : i)}
+          onHover={setHover}
+          label={`${players[p]} strategy`}
+        />
+      </div>
+      <div className="stack" style={{ gap: 12 }}>
+        <Panel title="Actions" tag={<span className="tag">{players[p]}</span>}>
+          <div className="stack" style={{ gap: 6 }}>
+            {node.actions.map((_, i) => (
+              <div key={i} className={`act-row${only === i ? ' on' : ''}`}>
+                <button className="act-filter" onClick={() => setOnly(only === i ? null : i)} title="Highlight the hands that take this action">
+                  <span className="swatch" style={{ background: colours[i] }} />
+                  <span>{labels[i]}</span>
+                  <span className="num muted">{pct(g.totals[i])}</span>
+                  <span className="num faint small">{(g.totals[i] * g.combos).toFixed(0)} combos</span>
+                </button>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const next = advance(f, st, { action: i })
+                    if (next) onStep(next)
+                  }}
+                >
+                  Play →
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="bar-split" style={{ marginTop: 12 }} aria-hidden>
+            {order.map((i) =>
+              g.totals[i] > 0.004 ? (
+                <div key={i} style={{ flexGrow: g.totals[i], flexBasis: 0, background: colours[i] }}>
+                  {g.totals[i] > 0.09 ? pct(g.totals[i], 0) : ''}
+                </div>
+              ) : null,
+            )}
+          </div>
+        </Panel>
+        <ComboPanel f={f} st={st} weights={weights[p]} cls={detail} colours={colours} labels={labels} />
+      </div>
+    </div>
+  )
+}
+
+function ComboPanel({
+  f,
+  st,
+  weights,
+  cls,
+  colours,
+  labels,
+}: {
+  f: PfFile
+  st: PfState
+  weights: number[]
+  cls: number | null
+  colours: string[]
+  labels: string[]
+}) {
+  if (cls === null)
+    return (
+      <Panel title="Hand detail">
+        <p className="muted small" style={{ margin: 0 }}>
+          Hover over or tap a hand on the grid to see each suit combination.
+        </p>
+      </Panel>
+    )
+  const combos = comboDetail(f, st, weights, cls)
+  const live = combos.filter((c) => !c.blocked && c.weight > 0.0005)
+  return (
+    <Panel title={HAND_CLASSES[cls].name} tag={<span className="tag">{live.length} combos in range</span>}>
+      {live.length === 0 ? (
+        <p className="muted small" style={{ margin: 0 }}>
+          Not in this player’s range here.
+        </p>
+      ) : (
+        <div className="stack" style={{ gap: 6 }}>
+          {combos.map((c) => (
+            <div key={`${c.cards[0]}-${c.cards[1]}`} className="combo-row">
+              <Cards cards={c.cards} size="sm" />
+              {c.blocked ? (
+                <span className="faint small">uses a board card</span>
+              ) : c.weight <= 0.0005 ? (
+                <span className="faint small">not in range here</span>
+              ) : (
+                <>
+                  <div className="combo-bar" title={labels.map((l, i) => `${l} ${pct(c.mix[i], 0)}`).join(', ')}>
+                    {c.mix.map((m, i) =>
+                      m > 0.004 ? <i key={i} style={{ flexGrow: m, background: colours[i] }} /> : null,
+                    )}
+                  </div>
+                  <span className="small num" style={{ minWidth: 0 }}>
+                    {labels
+                      .map((l, i) => ({ l, m: c.mix[i] }))
+                      .filter((x) => x.m >= 0.05)
+                      .sort((x, y) => y.m - x.m)
+                      .map((x) => `${x.l.split(' (')[0]} ${pct(x.m, 0)}`)
+                      .join(' · ')}
+                  </span>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </Panel>
+  )
+}
+
+function LibraryInfo({ index }: { index: PfIndex }) {
+  const s = index.settings
+  const sizes = (street: string) => {
+    const [bets, raises] = s.sizes[street] ?? []
+    return `${street}: bets ${bets ?? '–'}, raises ${raises ?? '–'}`
+  }
+  return (
+    <details className="small muted">
+      <summary>About these solutions</summary>
+      <ul>
+        <li>
+          Ranges: {index.spot.ip} and {index.spot.oop} reach the flop with the ranges from this site’s GTOpen preflop
+          solution ({index.spot.preflop}, line {index.spot.line}), {fmtChips(s.pot)} pot and {fmtChips(s.stack)} stacks.
+        </li>
+        <li>
+          Betting tree ({s.tree}): {sizes('flop')}; {sizes('turn')}; {sizes('river')}. Real games allow more sizes, so
+          treat these as a simplified model.
+        </li>
+        <li>
+          Solved with {index.solver.name} to at most {s.targetPctPot}% of the pot in exploitability. The library holds{' '}
+          {index.flops.length} representative flops chosen from the 1,755 distinct flops; typed flops are mapped to the
+          closest one.
+        </li>
+        <li>Strategies are stored to the nearest 1/255, so very small frequencies can read as 0%.</li>
+      </ul>
+    </details>
+  )
+}

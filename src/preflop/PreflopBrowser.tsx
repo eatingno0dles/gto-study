@@ -33,8 +33,11 @@ function readUrl(): { s: string; l: string } {
 }
 
 function writeUrl(s: string, l: string) {
-  const p = new URLSearchParams({ s })
+  // Other parameters on the page (the postflop browser's) are kept.
+  const p = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
+  p.set('s', s)
   if (l) p.set('l', l)
+  else p.delete('l')
   // replaceState does not fire hashchange, so the page does not re-route or scroll.
   window.history.replaceState(null, '', `#/solver?${p.toString()}`)
 }
