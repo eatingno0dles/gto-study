@@ -38,6 +38,9 @@ export interface PfIndex {
   settings: {
     tree: string
     sizes: Record<string, string[]>
+    addAllinThreshold: number
+    forceAllinThreshold: number
+    mergingThreshold: number
     targetPctPot: number
     pot: number
     stack: number

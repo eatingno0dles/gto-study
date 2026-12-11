@@ -15,6 +15,23 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      # The river solver: engine/river-wasm built for the browser and copied to public/wasm.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/wasm-bindgen
+            engine/target
+          key: wasm-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock', 'engine/river-wasm/**', 'engine/spot-core/src/**') }}
+          restore-keys: |
+            wasm-${{ runner.os }}-
+      - name: Rust WebAssembly target and wasm-bindgen 0.2.130
+        run: |
+          rustup target add wasm32-unknown-unknown
+          # Must match the wasm-bindgen crate version pinned in engine/river-wasm/Cargo.toml.
+          wasm-bindgen --version 2>/dev/null | grep -q ' 0.2.130' || cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: npm run wasm
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

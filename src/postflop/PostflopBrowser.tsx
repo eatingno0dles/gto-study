@@ -5,7 +5,7 @@ import { loadSolution } from '../preflop/data'
 import { StrategyGrid } from '../preflop/StrategyGrid'
 import { Cards } from '../ui/cards'
 import { Panel } from '../ui/lesson'
-import type { PfFile } from './format'
+import type { PfFile, PfRiverDeal } from './format'
 import {
   advance,
   comboDetail,
@@ -19,6 +19,8 @@ import {
   type PfState,
 } from './game'
 import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
+import { decodeRiverTree, graftRiver, riverInputs, solvedRiver, type RiverSettings } from './river'
+import { describeRiverError, solveRiver, type RiverProgress } from './riverClient'
 
 // ---------- URL state: #/solver?pf=<spot>&f=<flop>&pl=<line> (shared with the preflop browser's s and l) ----------
 
@@ -50,6 +52,21 @@ const STRATA: Record<string, string> = {
 
 const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`
 const mb = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`
+
+/** River solves use the library's own river sizes and thresholds, so they continue the stored tree. */
+function riverSettings(index: PfIndex): RiverSettings {
+  const s = index.settings
+  const [bet, raise] = s.sizes.river ?? ['75%', '3x']
+  return {
+    bet,
+    raise,
+    addAllinThreshold: s.addAllinThreshold ?? 1.5,
+    forceAllinThreshold: s.forceAllinThreshold ?? 0.15,
+    mergingThreshold: s.mergingThreshold ?? 0.1,
+    targetPctPot: s.targetPctPot ?? 0.3,
+    maxIterations: 600,
+  }
+}
 
 /** A board written with suit symbols, for menus. */
 const boardText = (flop: string) =>
@@ -172,7 +189,7 @@ export function PostflopBrowser() {
           ) : (
             <p className="muted small">
               Pick a flop to load it. Each flop is a {mb(index.data.flops[0]?.bytes ?? 2.5e6)}-ish download holding every
-              flop and turn decision.
+              flop and turn decision; rivers are solved in your browser when you reach them.
             </p>
           )}
           <LibraryInfo index={index.data} />
@@ -312,6 +329,15 @@ function FlopView({
     )
   if (!st) return null
   const f = file.data
+  // A shared link whose line continues past a river deal: that river has to be solved first.
+  let pendingRiver: number | null = null
+  if (st.node.tag === 2 && initialLine.length > st.steps.length && lineTokens(st).every((t, i) => t === initialLine[i])) {
+    try {
+      pendingRiver = parseCards(initialLine[st.steps.length])[0] ?? null
+    } catch {
+      pendingRiver = null
+    }
+  }
   const go = (n: number) => {
     // Replay the first n steps.
     setSt(followLine(f, lineTokens(st).slice(0, n)))
@@ -332,7 +358,9 @@ function FlopView({
             Behind: {players[0]} {fmtChips(st.stacks[0])} · {players[1]} {fmtChips(st.stacks[1])}
           </div>
           <div className="faint">
-            Solved to {record.exploitabilityPctPot.toFixed(2)}% of the pot in {record.iterations} iterations
+            {st.street === 'river' && st.river
+              ? `River solved in your browser: ${st.river.exploitabilityPctPot.toFixed(2)}% of the pot after ${st.river.iterations} iterations, ${Math.round(st.river.ms)} ms`
+              : `Solved to ${record.exploitabilityPctPot.toFixed(2)}% of the pot in ${record.iterations} iterations`}
           </div>
         </div>
       </div>
@@ -344,7 +372,7 @@ function FlopView({
         {st.steps.map((s, i) =>
           s.kind === 'card' ? (
             <button key={i} className={`line-step${i === st.steps.length - 1 ? ' current' : ''}`} onClick={() => go(i + 1)}>
-              <b>Turn</b> {RANKS[s.card >> 2]}
+              <b>{st.steps.slice(0, i).some((x) => x.kind === 'card') ? 'River' : 'Turn'}</b> {RANKS[s.card >> 2]}
               {SUIT_SYMBOLS[s.card & 3]}
             </button>
           ) : (
@@ -359,7 +387,21 @@ function FlopView({
         )}
       </div>
 
-      <NodeView key={lineTokens(st).join('-')} f={f} st={st} players={players} weights={weights} onStep={setSt} onBack={() => go(st.steps.length - 1)} />
+      <NodeView
+        key={lineTokens(st).join('-')}
+        f={f}
+        st={st}
+        players={players}
+        weights={weights}
+        settings={riverSettings(index)}
+        autoRiver={pendingRiver}
+        onStep={setSt}
+        onRiverReady={() => {
+          // A shared link that goes into a river: once that river is solved, follow the rest of the line.
+          if (pendingRiver !== null) setSt(followLine(f, initialLine))
+        }}
+        onBack={() => go(st.steps.length - 1)}
+      />
     </div>
   )
 }
@@ -369,14 +411,20 @@ function NodeView({
   st,
   players,
   weights,
+  settings,
+  autoRiver,
   onStep,
+  onRiverReady,
   onBack,
 }: {
   f: PfFile
   st: PfState
   players: string[]
   weights: [number[], number[]]
+  settings: RiverSettings
+  autoRiver: number | null
   onStep: (s: PfState) => void
+  onRiverReady: () => void
   onBack: () => void
 }) {
   const node = st.node
@@ -387,12 +435,15 @@ function NodeView({
 
   if (node.tag === 3) {
     const last = st.steps[st.steps.length - 1]
+    const folded = last?.kind === 'action' && last.action.kind === 'fold'
     const folder = last?.kind === 'action' ? players[last.player] : '?'
     const winner = last?.kind === 'action' ? players[1 - last.player] : '?'
     return (
       <Panel title="Hand over">
         <p style={{ marginTop: 0 }}>
-          {folder} folds and {winner} wins the pot.
+          {folded
+            ? `${folder} folds and ${winner} wins the pot.`
+            : `Showdown: the best hand wins the ${fmtChips(st.pot + st.invested[0] + st.invested[1])} pot.`}
         </p>
         <button className="btn btn-sm" onClick={onBack}>
           ← Back
@@ -402,15 +453,23 @@ function NodeView({
   }
   if (node.tag === 2) {
     return (
-      <Panel title="River" tag={<span className="tag tag-warn">Coming next</span>}>
-        <p style={{ marginTop: 0 }}>
-          The library stores the flop and turn only. Rivers will be solved in your browser when you reach them; that part
-          is being built now.
-        </p>
-        <button className="btn btn-sm" onClick={onBack}>
-          ← Back
-        </button>
-      </Panel>
+      <RiverPicker
+        f={f}
+        st={st}
+        node={node}
+        weights={weights}
+        settings={settings}
+        auto={autoRiver}
+        onSolved={(card) => {
+          if (autoRiver !== null) {
+            onRiverReady()
+            return
+          }
+          const next = advance(f, st, { card })
+          if (next) onStep(next)
+        }}
+        onBack={onBack}
+      />
     )
   }
   if (node.tag === 1) {
@@ -517,6 +576,130 @@ function NodeView({
   )
 }
 
+const evText = (chips: number) => `${chips >= 0 ? '+' : '−'}${fmtChips(Math.abs(chips))}`
+
+function RiverPicker({
+  f,
+  st,
+  node,
+  weights,
+  settings,
+  auto,
+  onSolved,
+  onBack,
+}: {
+  f: PfFile
+  st: PfState
+  node: PfRiverDeal
+  weights: [number[], number[]]
+  settings: RiverSettings
+  auto: number | null
+  onSolved: (card: number) => void
+  onBack: () => void
+}) {
+  const [busy, setBusy] = useState<{ card: number; progress: RiverProgress | null } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const board = new Set(st.board)
+  const allIn = Math.min(st.stacks[0], st.stacks[1]) <= 0
+  // How much of each range reaches this point (before the river card removes a few combos).
+  const combos = useMemo(() => {
+    const w = riverInputs(f, st, weights, -1)
+    return [w.oop, w.ip].map((r) => r.reduce((a, b) => a + b, 0))
+  }, [f, st, weights])
+  const thin = combos.findIndex((c) => c < 1)
+
+  const pick = (card: number) => {
+    if (busy) return
+    setError(null)
+    if (solvedRiver(node, card)) {
+      onSolved(card)
+      return
+    }
+    // Nobody has chips left: the river is just dealt and the hand goes to showdown.
+    if (allIn) {
+      graftRiver(node, card, { tag: 3 }, null)
+      onSolved(card)
+      return
+    }
+    setBusy({ card, progress: null })
+    solveRiver(riverInputs(f, st, weights, card), settings, (progress) => setBusy({ card, progress }))
+      .then((r) => {
+        graftRiver(node, card, decodeRiverTree(r.tree, r.hands, f), r.info)
+        setBusy(null)
+        onSolved(card)
+      })
+      .catch((e) => {
+        setBusy(null)
+        setError(describeRiverError(e))
+      })
+  }
+
+  // A shared link into a river solves that card straight away.
+  const started = useRef(false)
+  useEffect(() => {
+    if (auto !== null && !started.current) {
+      started.current = true
+      pick(auto)
+    }
+    // pick only depends on props that are fixed for this mounted picker.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto])
+
+  return (
+    <Panel title="Choose the river card" tag={<span className="tag">Solved in your browser</span>}>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        {allIn
+          ? 'Both players are all-in, so the river is simply dealt.'
+          : `The library stores the flop and turn. Pick a river and it is solved here, from both players’ ranges at this point, to ${settings.targetPctPot}% of the pot (river bets ${settings.bet}, raises ${settings.raise}). It usually takes well under a second.`}
+      </p>
+      {thin >= 0 && !allIn && (
+        <p className="small warn" style={{ marginTop: 0 }}>
+          This line is almost never played: {thin === 0 ? 'the out-of-position player' : 'the in-position player'} reaches
+          the river with only {combos[thin].toFixed(2)} combos, so a river solve here says little.
+        </p>
+      )}
+      <div className="turn-picker" role="group" aria-label="River card">
+        {[3, 2, 1, 0].map((suit) =>
+          [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map((rank) => {
+            const c = makeCard(rank, suit)
+            return (
+              <button
+                key={c}
+                className={`turn-card suit-${suit}${busy?.card === c ? ' busy' : ''}`}
+                disabled={board.has(c) || !!busy}
+                onClick={() => pick(c)}
+                aria-label={cardStr(c)}
+              >
+                {RANKS[rank]}
+                <span>{SUIT_SYMBOLS[suit]}</span>
+              </button>
+            )
+          }),
+        )}
+      </div>
+      {busy && (
+        <p className="small" role="status" style={{ marginBottom: 0 }}>
+          Solving the {RANKS[busy.card >> 2]}
+          {SUIT_SYMBOLS[busy.card & 3]} river…
+          {busy.progress
+            ? ` ${busy.progress.iterations} iterations, ${busy.progress.exploitabilityPctPot.toFixed(2)}% of the pot, ${Math.round(busy.progress.ms)} ms`
+            : ''}
+        </p>
+      )}
+      {error && (
+        <p className="bad small" style={{ marginBottom: 0 }}>
+          {error}
+        </p>
+      )}
+      <div className="btn-row" style={{ marginTop: 10 }}>
+        <button className="btn btn-sm" onClick={onBack}>
+          ← Back
+        </button>
+      </div>
+    </Panel>
+  )
+}
+
 function ComboPanel({
   f,
   st,
@@ -571,6 +754,17 @@ function ComboPanel({
                       .sort((x, y) => y.m - x.m)
                       .map((x) => `${x.l.split(' (')[0]} ${pct(x.m, 0)}`)
                       .join(' · ')}
+                    {c.equity !== undefined && !Number.isNaN(c.equity) && (
+                      <span className="combo-ev">
+                        Equity {pct(c.equity, 0)}
+                        {c.ev &&
+                          ` · EV ${labels
+                            .map((l, i) => ({ l: l.split(' (')[0], v: c.ev![i] }))
+                            .filter((x) => !Number.isNaN(x.v))
+                            .map((x) => `${x.l.toLowerCase()} ${evText(x.v)}`)
+                            .join(', ')}`}
+                      </span>
+                    )}
                   </span>
                 </>
               )}
@@ -606,6 +800,15 @@ function LibraryInfo({ index }: { index: PfIndex }) {
           closest one.
         </li>
         <li>Strategies are stored to the nearest 1/255, so very small frequencies can read as 0%.</li>
+        <li>
+          Rivers are not stored: each one is solved in your browser (WebAssembly, in a background thread) from both
+          players’ ranges at the start of the river, with the river sizes above, to {s.targetPctPot}% of the river pot.
+          This is a fresh river solve, so it can differ slightly from what a full solve of the whole hand would play.
+        </li>
+        <li>
+          On the river, hand detail also shows each combo’s equity and the EV of each action: the chips it expects to
+          collect from the pot from that point, minus any it still puts in. Folding is 0.
+        </li>
       </ul>
     </details>
   )

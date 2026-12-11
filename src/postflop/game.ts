@@ -1,11 +1,11 @@
 import { RANKS, cardStr, parseCard, rankOf, suitOf } from '../poker/cards'
 import { HAND_CLASSES, classIndex, combosInClass } from '../poker/range'
-import { CHIPS_PER_BB, handCards, handCount, type PfAction, type PfDecision, type PfFile, type PfNode } from './format'
+import { CHIPS_PER_BB, handCards, handCount, type PfAction, type PfDecision, type PfFile, type PfNode, type RiverInfo } from './format'
 
 // Walking a solved flop: the line of play, pot and stacks, each player's reach, and the
 // strategy aggregated to the 13×13 grid.
 
-export type Street = 'flop' | 'turn'
+export type Street = 'flop' | 'turn' | 'river'
 
 export type PfStep =
   | { kind: 'action'; player: 0 | 1; action: PfAction; index: number; token: string; label: string }
@@ -24,6 +24,8 @@ export interface PfState {
   stacks: [number, number]
   /** Product of each player's own action probabilities along the line, per hand. */
   reach: [Float64Array, Float64Array]
+  /** Set on the river: how the browser's river solve went (null when no solve was needed). */
+  river?: RiverInfo | null
 }
 
 const bbStr = (chips: number) => `${Number((chips / CHIPS_PER_BB).toFixed(2))}bb`
@@ -114,6 +116,20 @@ export function advance(f: PfFile, st: PfState, choice: { action: number } | { c
     }
     return { ...st, node: node.children[choice.action], steps: [...st.steps, step], invested, stacks, reach }
   }
+  if (node.tag === 2 && 'card' in choice) {
+    const solved = node.rivers?.get(choice.card)
+    if (!solved || st.board.includes(choice.card)) return null
+    return {
+      ...st,
+      node: solved.root,
+      steps: [...st.steps, { kind: 'card', card: choice.card, token: cardStr(choice.card) }],
+      board: [...st.board, choice.card],
+      street: 'river',
+      pot: st.pot + st.invested[0] + st.invested[1],
+      invested: [0, 0],
+      river: solved.info,
+    }
+  }
   if (node.tag === 1 && 'card' in choice) {
     const i = node.cards.indexOf(choice.card)
     if (i < 0) return null
@@ -138,7 +154,7 @@ export function followLine(f: PfFile, tokens: readonly string[]): PfState {
     if (st.node.tag === 0) {
       const i = st.node.actions.findIndex((a) => actionToken(a) === t)
       if (i >= 0) next = advance(f, st, { action: i })
-    } else if (st.node.tag === 1) {
+    } else if (st.node.tag === 1 || st.node.tag === 2) {
       try {
         next = advance(f, st, { card: parseCard(t) })
       } catch {
@@ -219,6 +235,9 @@ export interface ComboDetail {
   /** Weight in the range here (preflop weight × reach). */
   weight: number
   mix: number[]
+  /** River nodes only: EV of each action in chips (folding is 0), and equity. */
+  ev?: number[]
+  equity?: number
 }
 
 /** Every combo of one hand class for the actor, with its weight and strategy. */
@@ -239,6 +258,8 @@ export function comboDetail(f: PfFile, st: PfState, weights: readonly number[], 
       blocked,
       weight: blocked ? 0 : weights[cls] * st.reach[p][h],
       mix: node.actions.map((_, a) => (blocked ? 0 : prob(node, n, a, h))),
+      ev: node.actionEv && !blocked ? node.actions.map((_, a) => node.actionEv![a * n + h]) : undefined,
+      equity: node.equity && !blocked ? node.equity[h] : undefined,
     })
   }
   return out

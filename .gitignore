@@ -27,3 +27,7 @@ dist-ssr
 engine/target
 engine/out
 smoke-out
+
+# River solver WebAssembly, built by `npm run wasm` (engine/river-wasm)
+engine/river-wasm/pkg
+public/wasm

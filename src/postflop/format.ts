@@ -17,6 +17,10 @@ export interface PfDecision {
   actions: PfAction[]
   /** Action-major, value / 255: probability of action a with hand h is strategy[a * n + h] / 255. */
   strategy: Uint8Array
+  /** River nodes solved in the browser also carry, per hand of the actor: EV of each action in chips
+   * (action-major like `strategy`; folding is 0) and equity. NaN for hands not in the river ranges. */
+  actionEv?: Float32Array
+  equity?: Float32Array
   children: PfNode[]
 }
 export interface PfTurnDeal {
@@ -24,8 +28,16 @@ export interface PfTurnDeal {
   cards: number[]
   children: PfNode[]
 }
+export interface RiverInfo {
+  iterations: number
+  exploitabilityPctPot: number
+  converged: boolean
+  ms: number
+}
 export interface PfRiverDeal {
   tag: 2
+  /** Rivers solved in the browser, by card, grafted onto the stored tree (kept in memory only). */
+  rivers?: Map<number, { root: PfNode; info: RiverInfo | null }>
 }
 export interface PfTerminal {
   tag: 3

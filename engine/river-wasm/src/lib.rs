@@ -184,3 +184,186 @@ pub fn range_to_weights(range: &str) -> Result<Vec<f32>, JsError> {
     let r: Range = range.parse().map_err(|e: String| JsError::new(&e))?;
     Ok(r.raw_data().to_vec())
 }
+
+// ---------- Live river re-solves for the site ----------
+
+use spot_core::postflop_solver::{
+    compute_exploitability, finalize, solve_step, Action, PostFlopGame,
+};
+
+/// A river subgame solved a few iterations at a time, so a Web Worker can report progress
+/// between calls. After [`RiverSolver::finish`], [`RiverSolver::tree`] holds every decision.
+#[wasm_bindgen]
+pub struct RiverSolver {
+    game: PostFlopGame,
+    pot: i32,
+    iterations: u32,
+    exploitability: f32,
+    target: f32,
+    finished: bool,
+}
+
+/// Tree layout written by [`RiverSolver::tree`] (little-endian), depth-first:
+/// - decision: `0`, player u8, k u8, k × (kind u8, amount u32), then for the acting player's
+///   `n` hands: strategy `k × n` f32 (action-major), action EVs `k × n` f32 (chips; folding is 0),
+///   equity `n` f32; followed by the `k` children in action order.
+/// - terminal: `3` (a fold or a showdown; the reader knows which from the last action).
+/// Action kinds are those of the library format: 0 fold, 1 check, 2 call, 3 bet, 4 raise, 5 all-in;
+/// amounts are the acting player's total on the river after the action.
+const TAG_DECISION: u8 = 0;
+const TAG_TERMINAL: u8 = 3;
+
+fn action_code(a: &Action) -> (u8, u32) {
+    match *a {
+        Action::Fold => (0, 0),
+        Action::Check => (1, 0),
+        Action::Call => (2, 0),
+        Action::Bet(x) => (3, x as u32),
+        Action::Raise(x) => (4, x as u32),
+        Action::AllIn(x) => (5, x as u32),
+        Action::None | Action::Chance(_) => (255, 0),
+    }
+}
+
+fn push_f32s(out: &mut Vec<u8>, xs: &[f32]) {
+    for x in xs {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+}
+
+fn walk_river(game: &mut PostFlopGame, path: &mut Vec<usize>, out: &mut Vec<u8>) {
+    if game.is_terminal_node() || game.is_chance_node() {
+        out.push(TAG_TERMINAL);
+        return;
+    }
+    game.cache_normalized_weights();
+    let player = game.current_player();
+    let actions = game.available_actions();
+    let n = game.private_cards(player).len();
+    out.push(TAG_DECISION);
+    out.push(player as u8);
+    out.push(actions.len() as u8);
+    for a in &actions {
+        let (kind, amount) = action_code(a);
+        out.push(kind);
+        out.extend_from_slice(&amount.to_le_bytes());
+    }
+    push_f32s(out, &game.strategy());
+    let detail = game.expected_values_detail(player);
+    debug_assert_eq!(detail.len(), actions.len() * n);
+    push_f32s(out, &detail);
+    push_f32s(out, &game.equity(player));
+    for a in 0..actions.len() {
+        path.push(a);
+        game.play(a);
+        walk_river(game, path, out);
+        path.pop();
+        game.apply_history(path);
+    }
+}
+
+#[wasm_bindgen]
+impl RiverSolver {
+    /// Builds the river subgame. Weights are 1326-element arrays (`Range::from_raw_data` layout),
+    /// the board is 5 card IDs, pot and stack are chips at the start of the river.
+    #[wasm_bindgen(constructor)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        oop_weights: &[f32],
+        ip_weights: &[f32],
+        board: &[u8],
+        pot: i32,
+        stack: i32,
+        river_bet: &str,
+        river_raise: &str,
+        add_allin_threshold: f64,
+        force_allin_threshold: f64,
+        merging_threshold: f64,
+        target_pct_pot: f32,
+    ) -> Result<RiverSolver, JsError> {
+        if board.len() != 5 || board.iter().any(|&c| c >= 52) {
+            return Err(JsError::new("the river board must be 5 card IDs in 0..52"));
+        }
+        let oop = Range::from_raw_data(oop_weights).map_err(|e| JsError::new(&e))?;
+        let ip = Range::from_raw_data(ip_weights).map_err(|e| JsError::new(&e))?;
+        let spot = Spot {
+            ranges: [oop, ip],
+            board: board.to_vec(),
+            pot,
+            stack,
+            sizes: BetSizes::new("", "", "", "", river_bet, river_raise),
+            add_allin_threshold,
+            force_allin_threshold,
+            merging_threshold,
+        };
+        let mut game = spot.build().map_err(|e| JsError::new(&e))?;
+        if game.private_cards(0).is_empty() || game.private_cards(1).is_empty() {
+            return Err(JsError::new("a player has no hands left on this board"));
+        }
+        game.allocate_memory(false);
+        let exploitability = compute_exploitability(&game);
+        Ok(RiverSolver {
+            game,
+            pot,
+            iterations: 0,
+            exploitability,
+            target: pot as f32 * target_pct_pot / 100.0,
+            finished: false,
+        })
+    }
+
+    /// Runs up to `count` more iterations (stopping early at the target) and returns the
+    /// exploitability as % of the pot.
+    pub fn step(&mut self, count: u32) -> f32 {
+        if !self.finished {
+            let mut done = 0;
+            while done < count && self.exploitability > self.target {
+                solve_step(&self.game, self.iterations);
+                self.iterations += 1;
+                done += 1;
+            }
+            self.exploitability = compute_exploitability(&self.game);
+        }
+        self.exploitability_pct_pot()
+    }
+
+    /// True once the exploitability is at or below the target.
+    #[wasm_bindgen(getter)]
+    pub fn converged(&self) -> bool {
+        self.exploitability <= self.target
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn iterations(&self) -> u32 {
+        self.iterations
+    }
+
+    #[wasm_bindgen(getter, js_name = exploitabilityPctPot)]
+    pub fn exploitability_pct_pot(&self) -> f32 {
+        100.0 * self.exploitability / self.pot as f32
+    }
+
+    /// Solver memory in bytes.
+    #[wasm_bindgen(getter, js_name = memoryBytes)]
+    pub fn memory_bytes(&self) -> f64 {
+        self.game.memory_usage().0 as f64
+    }
+
+    /// A player's private hands as `card1 | card2 << 8` (lower card first).
+    pub fn hands(&self, player: usize) -> Vec<u16> {
+        self.game.private_cards(player).iter().map(|&(a, b)| a as u16 | (b as u16) << 8).collect()
+    }
+
+    /// Finalizes the strategy and returns the whole river tree (layout above).
+    pub fn tree(&mut self) -> Vec<u8> {
+        if !self.finished {
+            finalize(&mut self.game);
+            self.finished = true;
+        }
+        let mut out = Vec::new();
+        self.game.back_to_root();
+        walk_river(&mut self.game, &mut Vec::new(), &mut out);
+        self.game.back_to_root();
+        out
+    }
+}

@@ -9,10 +9,12 @@ It is a personal, non-commercial project. Everything runs in the browser; progre
 
 | Part | State |
 |---|---|
-| Study course, modules 0–6 (foundations) | Written, with interactive widgets and quizzes |
-| Study course, modules 7–14 | Planned; they depend on solved ranges and spots |
-| Practice trainer | Planned |
-| Solver and solution library | Engine under test in `engine/` |
+| Study course, modules 0–7 | Written, with interactive widgets and quizzes (module 7 uses the solved preflop ranges) |
+| Study course, modules 8–14 | Planned |
+| Preflop trainer | Live: table view, EV grading, explanations |
+| Preflop solver browser | Live: GTOpen solutions, no rake and 5% rake |
+| Postflop browser | Live: solved flop and turn library on Cloudflare R2; rivers solved in the browser (WebAssembly) |
+| Postflop trainer, custom solver | Planned |
 
 The first format covered is 6-max cash at 100 big blinds.
 
@@ -20,8 +22,11 @@ The first format covered is 6-max cash at 100 big blinds.
 
 ```sh
 npm install
+npm run wasm       # river solver: builds engine/river-wasm into public/wasm (needs Rust, the
+                   # wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130); without it the
+                   # site works but says the river solver is unavailable
 npm run dev        # local site
-npm test           # unit tests
+npm test           # unit tests (the river solver test is skipped if the WASM is not built)
 npm run typecheck
 npm run build      # static bundle in dist/
 ```

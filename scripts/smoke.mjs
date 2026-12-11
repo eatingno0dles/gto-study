@@ -173,6 +173,20 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
     await view.locator('.sgrid').waitFor()
     note(await view.getByText('to act on the turn').isVisible(), 'postflop: a turn card leads to a turn decision')
     note(page.url().includes('pl='), 'postflop: the line is kept in the URL')
+    // Check or call through the turn to the river deal, then solve a river in the browser.
+    for (let i = 0; i < 3 && !(await view.getByRole('group', { name: 'River card' }).count()); i++) {
+      const row = view.locator('.act-row').filter({ hasText: /^(Check|Call)/ }).first()
+      await row.getByRole('button', { name: 'Play →' }).click()
+    }
+    const rivers = view.getByRole('group', { name: 'River card' })
+    await rivers.waitFor()
+    const t0 = Date.now()
+    await rivers.locator('.turn-card:not([disabled])').first().click()
+    const solved = await Promise.race([
+      view.getByText(/River solved in your browser/).waitFor({ timeout: 30000 }).then(() => true),
+      view.getByText(/river solver is not available|could not be solved/).waitFor({ timeout: 30000 }).then(() => false),
+    ]).catch(() => false)
+    note(solved && (await view.getByText('to act on the river').isVisible()), `postflop: a river is solved in the browser (${Date.now() - t0} ms)`)
     await page.screenshot({ path: `${OUT}/postflop.png`, fullPage: true })
   }
 }

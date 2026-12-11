@@ -1509,3 +1509,11 @@ a.pillar:hover {
 .table-actions .btn {
   border-width: 2px;
 }
+.turn-card.busy {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.combo-ev {
+  display: block;
+  color: var(--muted);
+}
