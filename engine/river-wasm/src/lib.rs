@@ -191,8 +191,9 @@ use spot_core::postflop_solver::{
     compute_exploitability, finalize, solve_step, Action, PostFlopGame,
 };
 
-/// A river subgame solved a few iterations at a time, so a Web Worker can report progress
-/// between calls. After [`RiverSolver::finish`], [`RiverSolver::tree`] holds every decision.
+/// A river or turn subgame solved a few iterations at a time, so a Web Worker can report progress
+/// between calls. After solving, [`RiverSolver::tree`] holds every decision. A turn subgame's tree
+/// stops at each river deal (tag 2), like the library format: rivers are re-solved one at a time.
 #[wasm_bindgen]
 pub struct RiverSolver {
     game: PostFlopGame,
@@ -207,10 +208,12 @@ pub struct RiverSolver {
 /// - decision: `0`, player u8, k u8, k × (kind u8, amount u32), then for the acting player's
 ///   `n` hands: strategy `k × n` f32 (action-major), action EVs `k × n` f32 (chips; folding is 0),
 ///   equity `n` f32; followed by the `k` children in action order.
+/// - river deal: `2` (turn subgames only; nothing follows, the river is solved separately).
 /// - terminal: `3` (a fold or a showdown; the reader knows which from the last action).
 /// Action kinds are those of the library format: 0 fold, 1 check, 2 call, 3 bet, 4 raise, 5 all-in;
 /// amounts are the acting player's total on the river after the action.
 const TAG_DECISION: u8 = 0;
+const TAG_RIVER_DEAL: u8 = 2;
 const TAG_TERMINAL: u8 = 3;
 
 fn action_code(a: &Action) -> (u8, u32) {
@@ -232,7 +235,11 @@ fn push_f32s(out: &mut Vec<u8>, xs: &[f32]) {
 }
 
 fn walk_river(game: &mut PostFlopGame, path: &mut Vec<usize>, out: &mut Vec<u8>) {
-    if game.is_terminal_node() || game.is_chance_node() {
+    if game.is_chance_node() {
+        out.push(TAG_RIVER_DEAL);
+        return;
+    }
+    if game.is_terminal_node() {
         out.push(TAG_TERMINAL);
         return;
     }
@@ -264,8 +271,9 @@ fn walk_river(game: &mut PostFlopGame, path: &mut Vec<usize>, out: &mut Vec<u8>)
 
 #[wasm_bindgen]
 impl RiverSolver {
-    /// Builds the river subgame. Weights are 1326-element arrays (`Range::from_raw_data` layout),
-    /// the board is 5 card IDs, pot and stack are chips at the start of the river.
+    /// Builds the subgame. Weights are 1326-element arrays (`Range::from_raw_data` layout), the
+    /// board is 5 card IDs (river) or 4 (turn, then the river), pot and stack are chips at the
+    /// start of that street. Turn sizes are ignored for a river board.
     #[wasm_bindgen(constructor)]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -274,6 +282,8 @@ impl RiverSolver {
         board: &[u8],
         pot: i32,
         stack: i32,
+        turn_bet: &str,
+        turn_raise: &str,
         river_bet: &str,
         river_raise: &str,
         add_allin_threshold: f64,
@@ -281,8 +291,8 @@ impl RiverSolver {
         merging_threshold: f64,
         target_pct_pot: f32,
     ) -> Result<RiverSolver, JsError> {
-        if board.len() != 5 || board.iter().any(|&c| c >= 52) {
-            return Err(JsError::new("the river board must be 5 card IDs in 0..52"));
+        if !(4..=5).contains(&board.len()) || board.iter().any(|&c| c >= 52) {
+            return Err(JsError::new("the board must be 4 or 5 card IDs in 0..52"));
         }
         let oop = Range::from_raw_data(oop_weights).map_err(|e| JsError::new(&e))?;
         let ip = Range::from_raw_data(ip_weights).map_err(|e| JsError::new(&e))?;
@@ -291,7 +301,7 @@ impl RiverSolver {
             board: board.to_vec(),
             pot,
             stack,
-            sizes: BetSizes::new("", "", "", "", river_bet, river_raise),
+            sizes: BetSizes::new("", "", turn_bet, turn_raise, river_bet, river_raise),
             add_allin_threshold,
             force_allin_threshold,
             merging_threshold,
@@ -300,7 +310,8 @@ impl RiverSolver {
         if game.private_cards(0).is_empty() || game.private_cards(1).is_empty() {
             return Err(JsError::new("a player has no hands left on this board"));
         }
-        game.allocate_memory(false);
+        // Turn subgames are ~50x larger than a river: 16-bit storage halves their memory.
+        game.allocate_memory(board.len() == 4);
         let exploitability = compute_exploitability(&game);
         Ok(RiverSolver {
             game,

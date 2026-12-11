@@ -5,7 +5,7 @@ import { loadSolution } from '../preflop/data'
 import { StrategyGrid } from '../preflop/StrategyGrid'
 import { Cards } from '../ui/cards'
 import { Panel } from '../ui/lesson'
-import type { PfFile, PfRiverDeal } from './format'
+import type { PfFile, PfRiverDeal, RiverInfo } from './format'
 import {
   advance,
   comboDetail,
@@ -21,7 +21,7 @@ import {
 } from './game'
 import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
-import { decodeRiverTree, graftRiver, riverInputs, solvedRiver, type RiverSettings } from './river'
+import { checkSizes, decodeRiverTree, graftRiver, graftSubgame, riverInputs, solvedRiver, subgameInputs, type RiverSettings } from './river'
 import { describeRiverError, solveRiver, type RiverProgress } from './riverClient'
 
 // ---------- URL state: #/solver?pf=<spot>&f=<flop>&pl=<line> (shared with the preflop browser's s and l) ----------
@@ -371,6 +371,8 @@ function FlopView({
   const [bottom, setBottom] = useState(spot.oop)
   // A player whose range is shown instead of the strategy at this point.
   const [viewing, setViewing] = useState<0 | 1 | null>(null)
+  // A turn re-solved in the browser with the user's own sizes, spliced into the tree.
+  const [custom, setCustom] = useState<CustomTurn | null>(null)
   const setSt = (next: PfState | null) => {
     setStRaw(next)
     setViewing(null)
@@ -417,7 +419,10 @@ function FlopView({
       </Panel>
     )
   if (!st) return null
-  const f = file.data
+  const f = custom?.file ?? file.data
+  const inCustom = !!custom && custom.line.every((t, i) => lineTokens(st)[i] === t)
+  const settings = inCustom ? custom!.settings : riverSettings(index)
+  const atTurnStart = st.street === 'turn' && st.node.tag === 0 && st.steps[st.steps.length - 1]?.kind === 'card'
   // A shared link whose line continues past a river deal: that river has to be solved first.
   let pendingRiver: number | null = null
   if (st.node.tag === 2 && initialLine.length > st.steps.length && lineTokens(st).every((t, i) => t === initialLine[i])) {
@@ -464,7 +469,9 @@ function FlopView({
           <div className="faint">
             {st.street === 'river' && st.river
               ? `River solved in your browser: ${st.river.exploitabilityPctPot.toFixed(2)}% of the pot after ${st.river.iterations} iterations, ${Math.round(st.river.ms)} ms`
-              : `Solved to ${record.exploitabilityPctPot.toFixed(2)}% of the pot in ${record.iterations} iterations`}
+              : inCustom
+                ? `Turn solved in your browser with your sizes: ${custom!.info.exploitabilityPctPot.toFixed(2)}% of the pot after ${custom!.info.iterations} iterations, ${(custom!.info.ms / 1000).toFixed(1)} s`
+                : `Solved to ${record.exploitabilityPctPot.toFixed(2)}% of the pot in ${record.iterations} iterations`}
           </div>
         </div>
       </div>
@@ -491,6 +498,35 @@ function FlopView({
         )}
       </div>
 
+      {inCustom && (
+        <p className="small" style={{ margin: 0 }}>
+          <span className="tag tag-warn">Your sizes</span> From the turn: bets {custom!.settings.turnBet}, raises {custom!.settings.turnRaise};
+          river bets {custom!.settings.bet}, raises {custom!.settings.raise}.{' '}
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              setCustom(null)
+              setSt(followLine(file.data, custom!.line))
+            }}
+          >
+            Back to the library sizes
+          </button>
+        </p>
+      )}
+      {atTurnStart && (
+        <CustomTurnPanel
+          key={`custom-${lineTokens(st).join('-')}`}
+          f={file.data}
+          st={followLine(file.data, lineTokens(st))}
+          weights={weights}
+          base={riverSettings(index)}
+          current={inCustom ? custom!.settings : null}
+          onSolved={(c) => {
+            setCustom(c)
+            setSt(followLine(c.file, c.line))
+          }}
+        />
+      )}
       {viewing !== null && !(st.node.tag === 0 && st.node.player === viewing) ? (
         <PfRangeView
           f={f}
@@ -508,7 +544,7 @@ function FlopView({
         st={st}
         players={players}
         weights={weights}
-        settings={riverSettings(index)}
+        settings={settings}
         autoRiver={pendingRiver}
         onStep={setSt}
         onRiverReady={() => {
@@ -786,6 +822,121 @@ function NodeView({
 }
 
 const evText = (chips: number) => `${chips >= 0 ? '+' : '−'}${fmtChips(Math.abs(chips))}`
+
+interface CustomTurn {
+  file: PfFile
+  /** Line from the flop to the turn card where the custom solve starts. */
+  line: string[]
+  settings: RiverSettings
+  info: RiverInfo
+}
+
+/** Re-solves the turn (and later rivers) from this point with the user's own bet sizes, in the browser. */
+function CustomTurnPanel({
+  f,
+  st,
+  weights,
+  base,
+  current,
+  onSolved,
+}: {
+  f: PfFile
+  st: PfState
+  weights: [number[], number[]]
+  base: RiverSettings
+  current: RiverSettings | null
+  onSolved: (c: CustomTurn) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [sizes, setSizes] = useState({
+    turnBet: current?.turnBet ?? '50%, 100%',
+    turnRaise: current?.turnRaise ?? '3x',
+    bet: current?.bet ?? base.bet,
+    raise: current?.raise ?? base.raise,
+  })
+  const [busy, setBusy] = useState<RiverProgress | 'starting' | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const problems = [
+    checkSizes(sizes.turnBet, false),
+    checkSizes(sizes.turnRaise, true),
+    checkSizes(sizes.bet, false),
+    checkSizes(sizes.raise, true),
+  ].filter(Boolean)
+  const allIn = Math.min(st.stacks[0], st.stacks[1]) <= 0
+
+  if (allIn) return null
+  if (!open)
+    return (
+      <div className="btn-row">
+        <button className="btn btn-sm" onClick={() => setOpen(true)}>
+          {current ? 'Change your sizes for this turn' : 'Re-solve this turn with your own bet sizes'}
+        </button>
+      </div>
+    )
+
+  const solve = () => {
+    setError(null)
+    setBusy('starting')
+    const settings: RiverSettings = { ...base, ...sizes, targetPctPot: 0.5, maxIterations: 400 }
+    solveRiver(subgameInputs(f, st, weights), settings, (p) => setBusy(p))
+      .then((r) => {
+        const root = decodeRiverTree(r.tree, r.hands, f)
+        const line = lineTokens(st)
+        setBusy(null)
+        setOpen(false)
+        onSolved({ file: graftSubgame(f, line, root), line, settings, info: r.info })
+      })
+      .catch((e) => {
+        setBusy(null)
+        setError(describeRiverError(e).replace('The river could not', 'The turn could not'))
+      })
+  }
+
+  const field = (key: keyof typeof sizes, label: string) => (
+    <label className="stack small" style={{ gap: 2 }}>
+      <span className="muted">{label}</span>
+      <input
+        className="field"
+        style={{ width: 130 }}
+        value={sizes[key]}
+        disabled={!!busy}
+        onChange={(e) => setSizes({ ...sizes, [key]: e.target.value })}
+      />
+    </label>
+  )
+
+  return (
+    <Panel title="Your own bet sizes from this turn" tag={<span className="tag">Solved in your browser</span>}>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Both players keep the ranges they reach this turn with. The turn is solved again with your sizes to 0.5% of the pot,
+        usually in 5–30 seconds; rivers after it are solved with your river sizes when you pick them. Sizes are % of the pot,
+        raises can also be "3x"; "a" is all-in.
+      </p>
+      <div className="btn-row" style={{ alignItems: 'flex-end', gap: 10 }}>
+        {field('turnBet', 'Turn bets')}
+        {field('turnRaise', 'Turn raises')}
+        {field('bet', 'River bets')}
+        {field('raise', 'River raises')}
+      </div>
+      {problems.length > 0 && <p className="bad small">{problems[0]}</p>}
+      <div className="btn-row" style={{ marginTop: 10 }}>
+        <button className="btn btn-primary btn-sm" disabled={!!busy || problems.length > 0} onClick={solve}>
+          Solve
+        </button>
+        <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+        {busy && (
+          <span className="small" role="status">
+            Solving…
+            {busy !== 'starting' ? ` ${busy.iterations} iterations, ${busy.exploitabilityPctPot.toFixed(2)}% of the pot, ${(busy.ms / 1000).toFixed(1)} s` : ''}
+          </span>
+        )}
+      </div>
+      {error && <p className="bad small">{error}</p>}
+    </Panel>
+  )
+}
 
 function RiverPicker({
   f,

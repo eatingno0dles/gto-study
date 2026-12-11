@@ -5,7 +5,11 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { parseCards } from '../poker/cards'
 import type { PfDecision, PfFile, PfNode } from './format'
-import { comboIndex, decodeRiverTree } from './river'
+import { decompress } from 'fzstd'
+import { decodeFile } from './format'
+import { followLine } from './game'
+import { LIBRARY_BASE } from './load'
+import { comboIndex, decodeRiverTree, subgameInputs } from './river'
 
 // Runs the real WebAssembly river solver (built by `npm run wasm`). CI always builds it first;
 // locally the test is skipped with a note when the build is missing.
@@ -37,7 +41,7 @@ describe.skipIf(!have)('river solver (WebAssembly)', () => {
     const ip = mod.range_to_weights('AA,KK,QQ,AK,AQ,AJ,KQ,KJ,QJ,JT,T9,98,87s') as Float32Array
     const board = Uint8Array.from(parseCards('Qs8h3d5c2s'))
     const target = 0.3
-    const s = new mod.RiverSolver(oop, ip, board, 100, 300, '75%', '3x', 1.5, 0.15, 0.1, target)
+    const s = new mod.RiverSolver(oop, ip, board, 100, 300, '', '', '75%', '3x', 1.5, 0.15, 0.1, target)
     while (!s.converged && s.iterations < 1000) s.step(10)
     expect(s.converged).toBe(true)
     expect(s.exploitabilityPctPot).toBeLessThanOrEqual(target)
@@ -72,4 +76,31 @@ describe.skipIf(!have)('river solver (WebAssembly)', () => {
       }
     }
   })
+
+  it('solves a turn from real ranges, stopping at river deals', async () => {
+    const real = await fetch(`${LIBRARY_BASE}/srp-btn-bb/Ks4h2d.bin.zst`)
+      .then(async (r) => (r.ok ? decodeFile(decompress(new Uint8Array(await r.arrayBuffer()))) : null))
+      .catch(() => null)
+    if (!real) return
+    const mod = await import(/* @vite-ignore */ pathToFileURL(resolve(PKG, 'river_wasm.js')).href)
+    await mod.default({ module_or_path: readFileSync(resolve(PKG, 'river_wasm_bg.wasm')) })
+    // BB and BTN check the flop; the turn is the 9c. Ranges are roughly uniform preflop classes.
+    const w = Array(169).fill(0.5)
+    const st = followLine(real, ['x', 'x', '9c'])
+    const inp = subgameInputs(real, st, [w, w])
+    const t0 = performance.now()
+    const s = new mod.RiverSolver(inp.oop, inp.ip, inp.board, inp.pot, inp.stack, '50%, 100%', '3x', '75%', '3x', 1.5, 0.15, 0.1, 0.5)
+    while (!s.converged && s.iterations < 300) s.step(10)
+    const ms = performance.now() - t0
+    console.log(`turn solve: ${s.iterations} iterations, ${s.exploitabilityPctPot.toFixed(2)}% pot, ${Math.round(ms)} ms, ${(s.memoryBytes / 1e6).toFixed(0)} MB`)
+    expect(s.exploitabilityPctPot).toBeLessThan(1)
+    const tree = s.tree() as Uint8Array
+    const hands: [Uint16Array, Uint16Array] = [s.hands(0), s.hands(1)]
+    s.free()
+    const root = decodeRiverTree(tree, hands, real) as PfDecision
+    expect(root.tag).toBe(0)
+    expect(root.actions.filter((a) => a.kind === 'bet').length).toBe(2)
+    const deals = (n: PfNode): number => (n.tag === 2 ? 1 : n.tag === 0 ? n.children.reduce((a, c) => a + deals(c), 0) : 0)
+    expect(deals(root)).toBeGreaterThan(0)
+  }, 300000)
 })

@@ -9,12 +9,16 @@ import {
   type PfRiverDeal,
   type RiverInfo,
 } from './format'
-import { classOf, type PfState } from './game'
+import { parseCard } from '../poker/cards'
+import { actionToken, classOf, type PfState } from './game'
 
 // River re-solves: the library stores flop and turn only, so each river is solved in the browser
 // (engine/river-wasm, run in a Web Worker) and grafted onto the stored tree.
 
 export interface RiverSettings {
+  /** Turn subgames only (a 4-card board): turn bet and raise sizes. */
+  turnBet?: string
+  turnRaise?: string
   bet: string
   raise: string
   addAllinThreshold: number
@@ -45,7 +49,16 @@ export function comboIndex(c1: number, c2: number): number {
  * probabilities along the stored flop and turn line. Combos that use a board card are left out.
  */
 export function riverInputs(f: PfFile, st: PfState, weights: readonly [readonly number[], readonly number[]], river: number): RiverInputs {
-  const board = [...st.board, river]
+  return subgameInputs(f, st, weights, [...st.board, river])
+}
+
+/** Both ranges at the current point, for a subgame on `board` (the current board, or it plus a river). */
+export function subgameInputs(
+  f: PfFile,
+  st: PfState,
+  weights: readonly [readonly number[], readonly number[]],
+  board: number[] = st.board,
+): RiverInputs {
   const dead = new Set(board)
   const ranges = ([0, 1] as const).map((p) => {
     const w = new Float32Array(1326)
@@ -96,7 +109,9 @@ export function decodeRiverTree(buf: Uint8Array, riverHands: readonly [Uint16Arr
     need(1)
     const tag = buf[o++]
     if (tag === 3) return { node: { tag: 3 }, pending: 0 }
-    if (tag !== 0) throw new Error(`Bad river node tag ${tag}`)
+    // Turn subgames stop at each river deal; rivers are solved one at a time later.
+    if (tag === 2) return { node: { tag: 2 }, pending: 0 }
+    if (tag !== 0) throw new Error(`Bad node tag ${tag}`)
     need(2)
     const player = buf[o++] as 0 | 1
     const k = buf[o++]
@@ -162,4 +177,35 @@ export const solvedRiver = (node: PfRiverDeal, card: number) => node.rivers?.get
 export function graftRiver(node: PfRiverDeal, card: number, root: PfNode, info: RiverInfo | null) {
   node.rivers ??= new Map()
   node.rivers.set(card, { root, info })
+}
+
+/**
+ * A copy of the file whose tree has `root` in place of the node reached by `line` (a line ending
+ * in a turn card). Only the nodes along the line are copied; everything else is shared, so the
+ * cached library file is left untouched.
+ */
+export function graftSubgame(f: PfFile, line: readonly string[], root: PfNode): PfFile {
+  const copy = (n: PfNode): PfNode => (n.tag === 0 || n.tag === 1 ? { ...n, children: [...n.children] } : n)
+  const top = copy(f.root)
+  let cur = top
+  line.forEach((t, i) => {
+    let at = -1
+    if (cur.tag === 0) at = cur.actions.findIndex((a) => actionToken(a) === t)
+    else if (cur.tag === 1) at = cur.cards.indexOf(parseCard(t))
+    if (at < 0 || (cur.tag !== 0 && cur.tag !== 1)) throw new Error(`The line does not fit the tree at ${t}`)
+    const next = i === line.length - 1 ? root : copy(cur.children[at])
+    cur.children[at] = next
+    cur = next
+  })
+  return { ...f, root: top }
+}
+
+/** postflop-solver size lists: "33%, 75%", "3x", "a" (all-in), "e" (geometric), up to three sizes. */
+export function checkSizes(text: string, raise: boolean): string | null {
+  const parts = text.split(',').map((x) => x.trim()).filter(Boolean)
+  if (parts.length === 0) return null
+  if (parts.length > 3) return 'Use at most three sizes, so the solve stays quick.'
+  const ok = raise ? /^(\d+(\.\d+)?(%|x)|a)$/i : /^(\d+(\.\d+)?%|a|e)$/i
+  const bad = parts.find((p) => !ok.test(p))
+  return bad ? `"${bad}" is not a size. Use ${raise ? '"3x", "100%" or "a"' : '"50%", "a" (all-in) or "e" (geometric)'}.` : null
 }

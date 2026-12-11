@@ -19,6 +19,8 @@ interface RiverModule {
     board: Uint8Array,
     pot: number,
     stack: number,
+    turnBet: string,
+    turnRaise: string,
     bet: string,
     raise: string,
     addAllin: number,
@@ -33,6 +35,8 @@ export interface RiverRequest {
   wasmBase: string
   inputs: { oop: Float32Array; ip: Float32Array; board: Uint8Array; pot: number; stack: number }
   settings: {
+    turnBet?: string
+    turnRaise?: string
     bet: string
     raise: string
     addAllinThreshold: number
@@ -85,6 +89,8 @@ ctx.addEventListener('message', async (e: MessageEvent<RiverRequest>) => {
       inputs.board,
       inputs.pot,
       inputs.stack,
+      settings.turnBet ?? '',
+      settings.turnRaise ?? '',
       settings.bet,
       settings.raise,
       settings.addAllinThreshold,
