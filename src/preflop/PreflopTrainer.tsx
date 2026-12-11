@@ -281,7 +281,7 @@ function Trainer({ sol }: { sol: PreflopSolution }) {
         <PreflopTable
           sol={sol}
           lineKey={q.spot.key}
-          hero={q.spot.hero}
+          bottom={q.spot.hero}
           cards={q.cards}
           chosen={answer ? node.actions[answer.action] : undefined}
         />

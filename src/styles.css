@@ -1482,3 +1482,30 @@ a.pillar:hover {
     gap: 2px;
   }
 }
+.fseat-btn {
+  font: inherit;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.fseat-btn:hover .fseat-box,
+.fseat-btn:focus-visible .fseat-box {
+  border-color: var(--text);
+}
+.fseat.viewing .fseat-box {
+  border-color: var(--info);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 30%, transparent);
+}
+.table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 10px auto 0;
+  max-width: 620px;
+}
+.table-actions .btn {
+  border-width: 2px;
+}

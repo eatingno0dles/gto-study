@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { chromium } from 'playwright-core'
 
-const PORT = 4173
+const PORT = Number(process.env.SMOKE_PORT ?? 4173)
 const BASE = `http://localhost:${PORT}/`
 const OUT = process.env.SMOKE_OUT ?? 'smoke-out'
 mkdirSync(OUT, { recursive: true })

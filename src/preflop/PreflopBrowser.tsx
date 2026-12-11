@@ -4,6 +4,7 @@ import { Segmented } from '../ui/controls'
 import { Panel } from '../ui/lesson'
 import { RangeGrid } from '../ui/RangeGrid'
 import {
+  COMBOS,
   SOLUTIONS,
   actionColours,
   actionLabel,
@@ -22,6 +23,7 @@ import {
   type PreflopSolution,
   type SpotType,
 } from './data'
+import { PreflopTable } from './PreflopTable'
 import { StrategyGrid } from './StrategyGrid'
 
 // ---------- URL state: #/solver?s=<solution>&l=<line> ----------
@@ -130,6 +132,9 @@ function Browser({ solution: s, initialLine }: { solution: PreflopSolution; init
   const [spotType, setSpotType] = useState<SpotType>('open')
   const [hero, setHero] = useState('BTN')
   const [villain, setVillain] = useState('CO')
+  // The seat drawn at the bottom of the table, and a player whose range is shown instead of the strategy.
+  const [seatAt, setSeatAt] = useState(() => (start.line ? s.nodes[start.line].actor : 'BTN'))
+  const [viewing, setViewing] = useState<string | null>(null)
 
   const shownKey = after ? after.key : line
   useEffect(() => writeUrl(s.id, shownKey), [s.id, shownKey])
@@ -138,11 +143,15 @@ function Browser({ solution: s, initialLine }: { solution: PreflopSolution; init
     setLine(key)
     setAfter(null)
     setOnly(null)
+    setViewing(null)
   }
   const take = (actionId: string) => {
     const o = outcomeOf(s, line, actionId)
     if (o.kind === 'node') go(o.key)
-    else setAfter(o)
+    else {
+      setAfter(o)
+      setViewing(null)
+    }
   }
 
   const node = s.nodes[line]
@@ -186,7 +195,15 @@ function Browser({ solution: s, initialLine }: { solution: PreflopSolution; init
                 </select>
               </label>
             )}
-            <button className="btn btn-primary btn-sm" disabled={spotResult === null} onClick={() => spotResult !== null && go(spotResult)}>
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={spotResult === null}
+              onClick={() => {
+                if (spotResult === null) return
+                go(spotResult)
+                setSeatAt(hero)
+              }}
+            >
               Show
             </button>
             {spotResult === null && <span className="muted small">That spot is not in this solution.</span>}
@@ -214,7 +231,42 @@ function Browser({ solution: s, initialLine }: { solution: PreflopSolution; init
         })}
       </div>
 
-      {after ? (
+      <div className="table-wrap">
+        <PreflopTable
+          sol={s}
+          lineKey={shownKey}
+          bottom={seatAt}
+          onSeat={(p) => setViewing(!after && p === node.actor ? null : p === viewing ? null : p)}
+          viewing={viewing ?? undefined}
+        />
+        {!after && (
+          <div className="table-actions" aria-label={`${node.actor}'s actions`}>
+            {node.actions.map((a, i) => (
+              <button
+                key={a.id}
+                className="btn btn-sm"
+                style={{ borderColor: colours[i] }}
+                disabled={totals.freq[i] <= 0}
+                onClick={() => take(a.id)}
+              >
+                {node.actor} {actionLabel(a, node).toLowerCase()} · {pct(totals.freq[i], 0)}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="btn-row small muted" style={{ justifyContent: 'center', marginTop: 8 }}>
+          <span>Tap a seat to see that player’s range. Seat at the bottom:</span>
+          <select className="field" style={{ width: 80 }} value={seatAt} onChange={(e) => setSeatAt(e.target.value)} aria-label="Seat at the bottom">
+            {positions.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {viewing && (after || viewing !== node.actor) ? (
+        <RangeView s={s} lineKey={shownKey} player={viewing} actor={after ? undefined : node.actor} onBack={() => setViewing(null)} />
+      ) : after ? (
         <OutcomeView s={s} outcome={after} onBack={() => setAfter(null)} />
       ) : (
         <div className="solver-layout">
@@ -282,6 +334,66 @@ function Browser({ solution: s, initialLine }: { solution: PreflopSolution; init
 
       <SolutionInfo s={s} />
     </>
+  )
+}
+
+/** One player's range at a point in the hand: how much of each hand class they still hold. */
+function RangeView({
+  s,
+  lineKey,
+  player,
+  actor,
+  onBack,
+}: {
+  s: PreflopSolution
+  lineKey: string
+  player: string
+  actor?: string
+  onBack: () => void
+}) {
+  const reach = useMemo(() => rangeAt(s, lineKey, player), [s, lineKey, player])
+  const combos = rangeCombos(reach)
+  const [hover, setHover] = useState<number | null>(null)
+  const ones = useMemo(() => reach.map(() => [1]), [reach])
+  const steps = stepsOf(s, lineKey).filter((st) => st.node.actor === player)
+  return (
+    <div className="solver-layout">
+      <div className="stack" style={{ gap: 10 }}>
+        <div>
+          <strong>{player}’s range</strong> at this point · {combos.toFixed(0)} combos ({pct(combos / 1326)} of all hands)
+        </div>
+        <StrategyGrid
+          strategy={ones}
+          colours={['var(--info)']}
+          order={[0]}
+          reach={reach}
+          rangeHeight
+          onHover={setHover}
+          label={`${player} range`}
+        />
+      </div>
+      <div className="stack" style={{ gap: 12 }}>
+        <Panel title={`${player}’s range`} tag={<span className="tag">Viewing</span>}>
+          <p style={{ marginTop: 0 }}>
+            {steps.length === 0
+              ? `${player} has not acted yet, so every hand is still possible.`
+              : `${player}’s actions so far: ${steps.map((st) => actionLabel(st.action, st.node).toLowerCase()).join(', then ')}. Each cell fills by how much of that hand is still in ${player}’s range after those actions.`}
+          </p>
+          <p className="small" style={{ minHeight: '1.5em' }}>
+            {hover === null ? (
+              <span className="muted">Hover over or tap a hand for its weight.</span>
+            ) : (
+              <>
+                <code>{HAND_CLASSES[hover].name}</code>: {pct(reach[hover], 0)} of its combos ({(reach[hover] * COMBOS[hover]).toFixed(1)} of {COMBOS[hover]})
+              </>
+            )}
+          </p>
+          <button className="btn btn-sm" onClick={onBack}>
+            {actor ? `← Back to ${actor}’s strategy` : '← Back'}
+          </button>
+        </Panel>
+      </div>
+    </div>
   )
 }
 
