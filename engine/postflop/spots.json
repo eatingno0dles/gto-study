@@ -36,6 +36,51 @@
       "tree": "lean",
       "targetPctPot": 0.3,
       "maxIterations": 1000
+    },
+    {
+      "id": "srp-hj-bb",
+      "label": "HJ opens 2.5bb, BB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/R2.5/F/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "srp-utg-bb",
+      "label": "UTG opens 2.5bb, BB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "R2.5/F/F/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-bb-sb",
+      "label": "SB opens 3bb, BB 3-bets to 9bb, SB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/F/R3/R9/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-sb-btn",
+      "label": "BTN opens 2.5bb, SB 3-bets to 10bb, BTN calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/R2.5/R10/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-btn-co",
+      "label": "CO opens 2.5bb, BTN 3-bets to 7.5bb, CO calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/R2.5/R7.5/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
     }
   ]
 }
