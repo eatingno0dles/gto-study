@@ -61,6 +61,11 @@ export const PF_SPOTS: { id: string; label: string }[] = [
   { id: '3bp-bb-btn', label: 'BTN opens, BB 3-bets, BTN calls' },
 ]
 
+/** The solve-request Worker (engine/solve-request); empty until it is deployed. */
+export const SOLVE_URL = (import.meta.env.VITE_SOLVE_URL as string | undefined) || ''
+/** Flops solved on request live at custom/<id> beside the library spots. */
+export const isCustomSpot = (id: string) => /^custom\/[0-9a-f]{16}$/.test(id)
+
 const indexCache = new Map<string, Promise<PfIndex>>()
 const fileCache = new Map<string, Promise<PfFile>>()
 

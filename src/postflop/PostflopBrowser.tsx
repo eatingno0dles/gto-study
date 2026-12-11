@@ -19,7 +19,8 @@ import {
   playerRange,
   type PfState,
 } from './game'
-import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
+import { PF_SPOTS, describeLoadError, isCustomSpot, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
+import { CustomFlopPanel } from './CustomSolve'
 import { PostflopTable } from './PostflopTable'
 import { checkSizes, decodeRiverTree, graftRiver, graftSubgame, riverInputs, solvedRiver, subgameInputs, type RiverSettings } from './river'
 import { describeRiverError, solveRiver, type RiverProgress } from './riverClient'
@@ -78,7 +79,7 @@ type Load<T> = { state: 'loading' } | { state: 'error'; message: string } | { st
 
 export function PostflopBrowser() {
   const [initial] = useState(readUrl)
-  const [spot, setSpot] = useState(PF_SPOTS.some((s) => s.id === initial.pf) ? initial.pf : PF_SPOTS[0].id)
+  const [spot, setSpot] = useState(PF_SPOTS.some((s) => s.id === initial.pf) || isCustomSpot(initial.pf) ? initial.pf : PF_SPOTS[0].id)
   const [index, setIndex] = useState<Load<PfIndex>>({ state: 'loading' })
   const [weights, setWeights] = useState<[number[], number[]] | null>(null)
   const [flop, setFlop] = useState<string | null>(initial.f)
@@ -92,13 +93,15 @@ export function PostflopBrowser() {
   }
   const box = useRef<HTMLDivElement>(null)
   // Every spot solves the same 80 flops, so a chosen flop carries over to the new spot.
-  const changeSpot = (id: string) => {
-    if (id === spot) return
+  const changeSpot = (id: string, nextFlop: string | null = flop) => {
+    if (id === spot && nextFlop === flop) return
     setSpot(id)
+    setFlop(nextFlop)
     setIndex({ state: 'loading' })
     setWeights(null)
     setPicks((n) => n + 1)
-    writeUrl(id, flop, [])
+    writeUrl(id, nextFlop, [])
+    box.current?.scrollIntoView({ block: 'start' })
   }
 
   useEffect(() => {
@@ -193,6 +196,7 @@ export function PostflopBrowser() {
             onCards={pickCards}
           />
           {note && <p className="small">{note}</p>}
+          <CustomFlopPanel spot={spot} flop={flop} onOpen={(id, f) => changeSpot(`custom/${id}`, f)} />
           {flop && weights ? (
             <FlopView
               key={`${flop}-${picks}`}
@@ -244,6 +248,7 @@ function FlopPicker({
   const [text, setText] = useState('')
   const [chosen, setChosen] = useState<number[]>([])
   const [open, setOpen] = useState(!flop)
+  const custom = isCustomSpot(index.spot.id)
   const toggle = (c: number) => {
     const next = chosen.includes(c) ? chosen.filter((x) => x !== c) : chosen.length < 3 ? [...chosen, c] : chosen
     setChosen(next)
@@ -271,7 +276,7 @@ function FlopPicker({
           >
             <option value="">Choose a flop…</option>
             {groups.map(([stratum, list]) => (
-              <optgroup key={stratum} label={STRATA[stratum] ?? stratum}>
+              <optgroup key={stratum} label={STRATA[stratum] ?? 'Solved on request'}>
                 {list.map((f) => (
                   <option key={f.flop} value={f.flop}>
                     {boardText(f.flop)}
@@ -281,6 +286,10 @@ function FlopPicker({
             ))}
           </select>
         </label>
+        {custom ? (
+          <span className="muted small">Solved on request with your sizes. Pick a library spot above to go back.</span>
+        ) : (
+          <>
         <button
           className="btn btn-sm"
           onClick={() => onPick(index.flops[Math.floor(Math.random() * index.flops.length)].flop)}
@@ -309,8 +318,10 @@ function FlopPicker({
         <button className="btn btn-sm" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'Hide cards' : 'Pick the cards'}
         </button>
+          </>
+        )}
       </div>
-      {open && (
+      {open && !custom && (
         <div style={{ marginTop: 12 }}>
           <div className="btn-row small" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
             <span className="muted">

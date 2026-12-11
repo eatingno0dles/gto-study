@@ -1,0 +1,123 @@
+name: Custom flop solve
+
+# One flop solved on request with the user's own bet sizes, from the ranges of one of the library
+# spots. Started by the solve-request Worker (engine/solve-request) or by hand. Results go to
+# R2 at postflop/v1/custom/<id>/ in the library format, with a status.json the site polls:
+# queued (written by the Worker) -> running -> done | failed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: Request id (16 hex characters)
+        required: true
+      spot:
+        description: Spot id from engine/postflop/spots.json
+        default: srp-btn-bb
+      flop:
+        description: Exact flop, e.g. Qh8h3c
+        required: true
+      sizes:
+        description: 'Six size lists: flop bet/flop raise/turn bet/turn raise/river bet/river raise'
+        default: 33%, 75%/3x/66%/3x/75%/3x
+
+run-name: Custom flop ${{ inputs.flop }} (${{ inputs.spot }}) ${{ inputs.id }}
+
+permissions:
+  contents: read
+
+env:
+  ID: ${{ inputs.id }}
+  SPOT: ${{ inputs.spot }}
+  FLOP: ${{ inputs.flop }}
+  SIZES: ${{ inputs.sizes }}
+  R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+  AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  AWS_DEFAULT_REGION: auto
+  AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+  AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+  R2_BUCKET: ${{ vars.R2_BUCKET }}
+
+jobs:
+  solve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the request
+        run: |
+          set -eu
+          printf '%s' "$ID" | grep -Eq '^[0-9a-f]{16}$' || { echo "bad id"; exit 1; }
+          printf '%s' "$FLOP" | grep -Eq '^([2-9TJQKA][cdhs]){3}$' || { echo "bad flop"; exit 1; }
+          printf '%s' "$SIZES" | grep -Eq '^[0-9a-eA-E%x., ]+(/[0-9a-eA-E%x., ]+){5}$' || { echo "bad sizes"; exit 1; }
+          [ "${#SIZES}" -le 120 ] || { echo "sizes too long"; exit 1; }
+          python3 -c 'import json,os,sys; ids=[s["id"] for s in json.load(open("engine/postflop/spots.json"))["spots"]]; sys.exit(0 if os.environ["SPOT"] in ids else "unknown spot")'
+          python3 -c 'import os,sys; f=os.environ["FLOP"]; c=[f[i:i+2] for i in (0,2,4)]; sys.exit(0 if len(set(c))==3 else "repeated card")'
+      - name: Status helper
+        run: |
+          cat > status.sh <<'EOF'
+          # status.sh STATE [MESSAGE]: writes postflop/v1/custom/$ID/status.json
+          acct=$(printf '%s' "$R2_ACCOUNT_ID" | tr -d '[:space:]')
+          python3 - "$1" "${2:-}" > status.json <<'PY'
+          import json, os, sys, datetime
+          print(json.dumps({"id": os.environ["ID"], "state": sys.argv[1], "message": sys.argv[2],
+                            "spot": os.environ["SPOT"], "flop": os.environ["FLOP"], "sizes": os.environ["SIZES"],
+                            "runUrl": f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
+                            "updatedAt": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()}))
+          PY
+          aws s3 cp status.json "s3://$R2_BUCKET/postflop/v1/custom/$ID/status.json" \
+            --endpoint-url "https://$acct.r2.cloudflarestorage.com" \
+            --content-type application/json --cache-control 'no-cache'
+          EOF
+          bash status.sh running
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/target
+          key: postflop-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock', 'engine/solver-cli/src/**', 'engine/spot-core/src/**') }}
+          restore-keys: |
+            postflop-${{ runner.os }}-
+            engine-${{ runner.os }}-
+      - run: cargo build --release
+        working-directory: engine
+      - name: Spot file from the preflop solution
+        run: python3 engine/postflop/plan.py spot --spot "$SPOT" --out "engine/out/spot/$SPOT.spot"
+      - name: Solve
+        working-directory: engine
+        run: |
+          python3 postflop/run_batch.py --spot "out/spot/$SPOT.spot" --flops "$FLOP" \
+            --out "out/custom/$ID" --tree "custom:$SIZES"
+      - name: Index
+        run: |
+          python3 - <<'PY'
+          import json, os
+          p = f'engine/out/spot/{os.environ["SPOT"]}.meta.json'
+          m = json.load(open(p))
+          m["label"] = f'{m["label"]} · your sizes'
+          m["custom"] = {"id": os.environ["ID"], "base": m["id"], "sizes": os.environ["SIZES"]}
+          m["id"] = f'custom/{os.environ["ID"]}'
+          json.dump(m, open(p, "w"), indent=1)
+          PY
+          python3 engine/postflop/build_index.py --dir "engine/out/custom/$ID" --spot-meta "engine/out/spot/$SPOT.meta.json" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          node engine/postflop/validate.mjs "engine/out/custom/$ID" --summary
+      - name: Publish
+        run: |
+          set -euo pipefail
+          acct=$(printf '%s' "$R2_ACCOUNT_ID" | tr -d '[:space:]')
+          ep="https://$acct.r2.cloudflarestorage.com"
+          dest="s3://$R2_BUCKET/postflop/v1/custom/$ID"
+          aws s3 cp "engine/out/custom/$ID" "$dest" --recursive --endpoint-url "$ep" \
+            --exclude '*' --include '*.bin.zst' --content-type application/octet-stream --cache-control 'public, max-age=604800'
+          aws s3 cp "engine/out/custom/$ID/index.json" "$dest/index.json" --endpoint-url "$ep" \
+            --content-type application/json --cache-control 'public, max-age=300'
+          bash status.sh done
+      - name: Mark failed
+        if: failure()
+        run: |
+          msg="The solve failed."
+          if grep -qs -i "memory" engine/out/custom/$ID/logs/*.log 2>/dev/null; then msg="The solve ran out of memory: try fewer bet sizes."; fi
+          [ -f status.sh ] && bash status.sh failed "$msg" || true

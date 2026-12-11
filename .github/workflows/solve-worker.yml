@@ -1,0 +1,47 @@
+name: Deploy solve-request Worker
+
+# Deploys engine/solve-request to Cloudflare Workers and sets its secrets from the repository's.
+# Needs these repository secrets: CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers" template),
+# R2_ACCOUNT_ID (already set), SOLVE_GH_TOKEN (fine-grained token: this repository, Actions read
+# and write) and SOLVE_PASSCODE (the passcode friends type on the site).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engine/solve-request
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      ACCOUNT: ${{ secrets.R2_ACCOUNT_ID }}
+      SOLVE_GH_TOKEN: ${{ secrets.SOLVE_GH_TOKEN }}
+      SOLVE_PASSCODE: ${{ secrets.SOLVE_PASSCODE }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Check the secrets are set
+        run: |
+          missing=""
+          for v in CLOUDFLARE_API_TOKEN ACCOUNT SOLVE_GH_TOKEN SOLVE_PASSCODE; do
+            [ -n "$(printenv $v)" ] || missing="$missing $v"
+          done
+          [ -z "$missing" ] || { echo "Missing secrets:$missing" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+      - name: Deploy
+        run: |
+          export CLOUDFLARE_ACCOUNT_ID=$(printf '%s' "$ACCOUNT" | tr -d '[:space:]')
+          npx --yes wrangler@4.162.0 deploy 2>&1 | tee deploy.log
+          url=$(grep -Eo 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          echo "Worker URL: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Secrets
+        run: |
+          export CLOUDFLARE_ACCOUNT_ID=$(printf '%s' "$ACCOUNT" | tr -d '[:space:]')
+          printf '%s' "$SOLVE_GH_TOKEN" | npx --yes wrangler@4.162.0 secret put GH_TOKEN
+          printf '%s' "$SOLVE_PASSCODE" | npx --yes wrangler@4.162.0 secret put PASSCODE

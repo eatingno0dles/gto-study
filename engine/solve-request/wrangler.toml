@@ -1,0 +1,14 @@
+name = "gto-study-solve"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+[vars]
+REPO = "eatingno0dles/gto-study"
+WORKFLOW = "custom-flop.yml"
+ALLOWED_ORIGINS = "https://eatingno0dles.github.io,http://localhost:5173,http://localhost:4173"
+DAILY_LIMIT = "20"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "gto-study"

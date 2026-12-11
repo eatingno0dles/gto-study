@@ -35,6 +35,9 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+        env:
+          # The solve-request Worker (engine/solve-request); empty until it is deployed.
+          VITE_SOLVE_URL: ${{ vars.SOLVE_URL }}
       # Drives the built site in the runner's preinstalled Google Chrome.
       - run: npm run smoke
       - uses: actions/upload-pages-artifact@v5

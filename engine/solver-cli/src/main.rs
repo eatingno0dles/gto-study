@@ -29,7 +29,16 @@ fn tree_sizes(name: &str) -> BetSizes {
         "lean" => BetSizes::new("33%, 75%", "3x", "66%", "3x", "75%", "3x"),
         // two bet sizes on every street, one raise size.
         "medium" => BetSizes::new("33%, 75%", "3x", "50%, 100%", "3x", "50%, 100%", "3x"),
-        other => die(&format!("unknown tree {other:?} (lean|medium)")),
+        // Requested solves: "custom:FLOP BET/FLOP RAISE/TURN BET/TURN RAISE/RIVER BET/RIVER RAISE",
+        // each in postflop-solver syntax, e.g. "custom:33%, 75%/3x/66%/3x/75%/3x".
+        other if other.starts_with("custom:") => {
+            let p: Vec<&str> = other["custom:".len()..].split('/').collect();
+            if p.len() != 6 {
+                die(&format!("custom tree needs six '/'-separated size lists, got {other:?}"));
+            }
+            BetSizes::new(p[0], p[1], p[2], p[3], p[4], p[5])
+        }
+        other => die(&format!("unknown tree {other:?} (lean|medium|custom:...)")),
     }
 }
 
