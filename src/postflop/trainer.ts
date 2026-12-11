@@ -177,27 +177,37 @@ export function readHand(hole: readonly Card[], board: readonly Card[]): HandRea
   const boardHas = (r: number) => boardRanks.includes(r)
   const boardPaired = boardRanks.length < board.length
 
-  let made: string
-  if (cat === 0) made = `no pair, ${RANK_NAMES[Math.max(r1, r2)].toLowerCase()}-high`
-  else if (cat === 1) {
-    const pairRank = (score >> 16) & 15
-    if (pocket && pairRank === r1) {
+  const high = `${RANK_NAMES[Math.max(r1, r2)].toLowerCase()}-high`
+  // The pair hero makes with the board (or holds), ignoring any pair the board has by itself.
+  const ownPair = (): string | null => {
+    if (pocket) {
       const above = boardRanks.filter((r) => r > r1).length
-      made = above === 0 ? `an overpair (${RANK_PLURALS[r1].toLowerCase()})` : `pocket ${RANK_PLURALS[r1].toLowerCase()} with ${above} board card${above > 1 ? 's' : ''} above`
-    } else if (!boardHas(r1) && !boardHas(r2)) {
-      made = `no pair of your own (the board is paired), ${RANK_NAMES[Math.max(r1, r2)].toLowerCase()}-high`
-    } else {
-      const pr = boardHas(r1) ? r1 : r2
-      const kicker = pr === r1 ? r2 : r1
-      const pos = boardRanks.indexOf(pr)
-      const which = pos === 0 ? 'top pair' : pos === boardRanks.length - 1 ? 'bottom pair' : pos === 1 ? 'second pair' : 'third pair'
-      made = `${which} (${RANK_PLURALS[pr].toLowerCase()}) with ${article(RANK_NAMES[kicker])} ${RANK_NAMES[kicker].toLowerCase()} kicker`
+      return above === 0
+        ? `an overpair (${RANK_PLURALS[r1].toLowerCase()})`
+        : `pocket ${RANK_PLURALS[r1].toLowerCase()} with ${above} board card${above > 1 ? 's' : ''} above`
     }
-  } else if (cat === 2) {
-    const usesBoardPair = boardPaired && !(boardHas(r1) && boardHas(r2) && !pocket)
-    made = boardHas(r1) && boardHas(r2) && !pocket ? 'two pair, using both your cards' : usesBoardPair ? 'two pair (one of them is the pair on the board)' : 'two pair'
+    const hits = [r1, r2].filter((r) => boardHas(r))
+    if (!hits.length) return null
+    const pr = Math.max(...hits)
+    const kicker = pr === r1 ? r2 : r1
+    const pos = boardRanks.indexOf(pr)
+    const which = pos === 0 ? 'top pair' : pos === boardRanks.length - 1 ? 'bottom pair' : pos === 1 ? 'second pair' : 'third pair'
+    return `${which} (${RANK_PLURALS[pr].toLowerCase()}) with ${article(RANK_NAMES[kicker])} ${RANK_NAMES[kicker].toLowerCase()} kicker`
+  }
+  const boardTrips = boardRanks.length === 1 || board.some((c) => board.filter((d) => rankOf(d) === rankOf(c)).length >= 3)
+
+  let made: string
+  if (cat === 0) made = `no pair, ${high}`
+  else if (cat === 1) made = ownPair() ?? `no pair of your own (the board is paired), ${high}`
+  else if (cat === 2) {
+    if (!boardPaired) made = pocket ? 'two pair' : 'two pair, using both your cards'
+    else {
+      const own = ownPair()
+      made = own ? `${own} (the board is paired)` : `no pair of your own (two pair on the board), ${high}`
+    }
   } else if (cat === 3) {
-    made = pocket && boardHas(r1) ? `a set of ${RANK_PLURALS[r1].toLowerCase()}` : 'trips'
+    if (boardTrips && !boardHas(r1) && !boardHas(r2)) made = `no pair of your own (trips on the board), ${high}`
+    else made = pocket && boardHas(r1) ? `a set of ${RANK_PLURALS[r1].toLowerCase()}` : 'trips'
   } else made = describeHand(score).toLowerCase().replace(/^(straight|flush|full house|four)/, (m) => `${article(m)} ${m}`)
   made = made.replace(/^a four/, 'four')
 

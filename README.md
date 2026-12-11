@@ -9,12 +9,13 @@ It is a personal, non-commercial project. Everything runs in the browser; progre
 
 | Part | State |
 |---|---|
-| Study course, modules 0–7 | Written, with interactive widgets and quizzes (module 7 uses the solved preflop ranges) |
-| Study course, modules 8–14 | Planned |
+| Study course, modules 0–8 | Written, with interactive widgets and quizzes (module 7 uses the solved preflop ranges, module 8 the solved flops) |
+| Study course, modules 9–14 | Planned |
 | Preflop trainer | Live: table view, EV grading, explanations |
 | Preflop solver browser | Live: GTOpen solutions, no rake and 5% rake |
-| Postflop browser | Live: solved flop and turn library on Cloudflare R2; rivers solved in the browser (WebAssembly) |
-| Postflop trainer, custom solver | Planned |
+| Postflop browser | Live: four spots × 80 solved flops on Cloudflare R2; rivers solved in the browser (WebAssembly) |
+| Postflop trainer | Live: flop and turn decisions from real deals, graded by solver frequency |
+| Custom sizes | Turns re-solved in the browser with your sizes; exact flops with your sizes solved on request (GitHub runner, via `engine/solve-request`) |
 
 The first format covered is 6-max cash at 100 big blinds.
 

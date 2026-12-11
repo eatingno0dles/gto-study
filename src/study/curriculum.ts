@@ -6,6 +6,7 @@ import * as m4 from './modules/m4'
 import * as m5 from './modules/m5'
 import * as m6 from './modules/m6'
 import * as m7 from './modules/m7'
+import * as m8 from './modules/m8'
 import type { StudyModule } from './types'
 
 export const MODULES: StudyModule[] = [
@@ -96,6 +97,8 @@ export const MODULES: StudyModule[] = [
     title: 'The flop: range advantage and c-betting',
     summary: 'Who should bet, how often, and with which hands, across board textures.',
     minutes: 40,
+    Lesson: m8.Lesson,
+    gate: m8.gate,
   },
   {
     id: 'm9',

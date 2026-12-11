@@ -70,9 +70,9 @@ await page.goto(`${BASE}#/settings`)
 await page.getByLabel(/Unlock every module/).check()
 await page.goto(`${BASE}#/study`)
 await page.screenshot({ path: `${OUT}/study.png`, fullPage: true })
-note((await page.locator('a.module-row').count()) === 8, 'eight modules are open after unlocking')
+note((await page.locator('a.module-row').count()) === 9, 'nine modules are open after unlocking')
 
-for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']) {
+for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']) {
   await page.goto(`${BASE}#/study/${id}`)
   await page.locator('.lesson').waitFor()
   note((await page.locator('.lesson-section').count()) >= 4, `${id}: lesson sections render`)
@@ -117,6 +117,13 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']) {
     }
     await play.getByRole('button', { name: 'Reveal the bot' }).click()
     note(await play.getByText(/The bot bluffed \d+% of its air hands/).isVisible(), 'm4: caller game reveals the bot')
+  }
+  if (id === 'm8') {
+    const ex = page.locator('.panel', { hasText: 'Flop explorer' })
+    note((await ex.locator('.pf-bar').count()) >= 2, 'm8: flop explorer shows strategy bars')
+    const drill = page.locator('.panel', { hasText: 'Drill: how often does the raiser bet?' })
+    await drill.locator('.btn-row button').first().click()
+    note(await drill.getByRole('button', { name: 'Next flop' }).isVisible(), 'm8: c-bet drill reveals the answer')
   }
   if (id === 'm7') {
     const ex = page.locator('.panel', { hasText: 'Opening ranges by seat' })
@@ -223,7 +230,7 @@ await p2.evaluate(() =>
     JSON.stringify({ version: 1, modules: {}, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
   ),
 )
-for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7']) {
+for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8']) {
   await p2.goto(`${BASE}#/study/${id}`)
   await p2.reload()
   await p2.locator('.lesson').waitFor()
