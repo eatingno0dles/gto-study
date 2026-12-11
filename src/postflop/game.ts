@@ -329,3 +329,35 @@ function less(a: [number, number][], b: [number, number][]): boolean {
   }
   return false
 }
+
+/** One player's range at this point, aggregated to hand classes (share of each class's combos). */
+export function playerRange(
+  f: PfFile,
+  st: PfState,
+  weights: readonly number[],
+  p: 0 | 1,
+): { reach: number[]; combos: number } {
+  const n = handCount(f, p)
+  const board = new Set(st.board)
+  const tot = new Float64Array(169)
+  let combos = 0
+  for (let h = 0; h < n; h++) {
+    const [c1, c2] = handCards(f, p, h)
+    if (board.has(c1) || board.has(c2)) continue
+    const cls = classOf(c1, c2)
+    const w = weights[cls] * st.reach[p][h]
+    if (w <= 0) continue
+    tot[cls] += w
+    combos += w
+  }
+  return { reach: Array.from(tot, (t, c) => Math.min(1, t / COMBOS[c])), combos }
+}
+
+/** Each player's actions on the current street so far, in order. */
+export function streetActions(st: PfState): Extract<PfStep, { kind: 'action' }>[] {
+  let start = 0
+  st.steps.forEach((s, i) => {
+    if (s.kind === 'card') start = i + 1
+  })
+  return st.steps.slice(start).filter((s): s is Extract<PfStep, { kind: 'action' }> => s.kind === 'action')
+}

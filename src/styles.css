@@ -1373,6 +1373,10 @@ a.pillar:hover {
     min-width: 58px;
     padding: 4px 5px 3px;
   }
+  .fseat-act {
+    font-size: 0.62rem;
+    padding: 1px 5px;
+  }
 }
 .trainer-story {
   text-align: center;
@@ -1516,4 +1520,32 @@ a.pillar:hover {
 .combo-ev {
   display: block;
   color: var(--muted);
+}
+.pf-table-centre {
+  position: absolute;
+  left: 50%;
+  top: 47%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  z-index: 1;
+}
+.pf-table-centre .cards {
+  font-size: 1.05rem;
+  flex-wrap: nowrap;
+}
+.pf-table-centre .ftable-pot {
+  position: static;
+  transform: none;
+}
+@media (max-width: 640px) {
+  .pf-table-centre .cards {
+    font-size: 0.85rem;
+  }
+}
+.flop-picker .turn-card.on {
+  outline: 3px solid var(--accent);
+  outline-offset: -1px;
 }

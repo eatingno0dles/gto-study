@@ -16,9 +16,11 @@ import {
   lineTokens,
   pfColours,
   pfOrder,
+  playerRange,
   type PfState,
 } from './game'
 import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
+import { PostflopTable } from './PostflopTable'
 import { decodeRiverTree, graftRiver, riverInputs, solvedRiver, type RiverSettings } from './river'
 import { describeRiverError, solveRiver, type RiverProgress } from './riverClient'
 
@@ -135,6 +137,10 @@ export function PostflopBrowser() {
       setNote('Type three different cards, for example "Ah Kd 7c".')
       return
     }
+    await pickCards(cards)
+  }
+
+  const pickCards = async (cards: number[]) => {
     const flops = (await import('../../engine/postflop/flops.json')).default as { represents: Record<string, string> }
     const name = flopClassName(cards)
     const solved = flops.represents[name]
@@ -174,6 +180,7 @@ export function PostflopBrowser() {
               choose(f)
             }}
             onType={pickTyped}
+            onCards={pickCards}
           />
           {note && <p className="small">{note}</p>}
           {flop && weights ? (
@@ -204,13 +211,25 @@ function FlopPicker({
   flop,
   onPick,
   onType,
+  onCards,
 }: {
   index: PfIndex
   flop: string | null
   onPick: (f: string) => void
   onType: (text: string) => void
+  onCards: (cards: number[]) => void
 }) {
   const [text, setText] = useState('')
+  const [chosen, setChosen] = useState<number[]>([])
+  const [open, setOpen] = useState(!flop)
+  const toggle = (c: number) => {
+    const next = chosen.includes(c) ? chosen.filter((x) => x !== c) : chosen.length < 3 ? [...chosen, c] : chosen
+    setChosen(next)
+    if (next.length === 3) {
+      onCards(next)
+      setOpen(false)
+    }
+  }
   const groups = useMemo(() => {
     const m = new Map<string, PfFlopRecord[]>()
     for (const f of index.flops) m.set(f.stratum, [...(m.get(f.stratum) ?? []), f])
@@ -265,7 +284,48 @@ function FlopPicker({
             Find
           </button>
         </form>
+        <button className="btn btn-sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide cards' : 'Pick the cards'}
+        </button>
       </div>
+      {open && (
+        <div style={{ marginTop: 12 }}>
+          <div className="btn-row small" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+            <span className="muted">
+              {chosen.length === 0
+                ? 'Tap three cards for the flop.'
+                : chosen.length < 3
+                  ? `Picked ${chosen.map(cardStr).join(' ')} · ${3 - chosen.length} more`
+                  : `Flop ${chosen.map(cardStr).join(' ')}`}
+            </span>
+            {chosen.length > 0 && (
+              <button className="btn btn-sm btn-ghost" onClick={() => setChosen([])}>
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="turn-picker flop-picker" role="group" aria-label="Flop cards">
+            {[3, 2, 1, 0].map((suit) =>
+              [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map((rank) => {
+                const c = makeCard(rank, suit)
+                const on = chosen.includes(c)
+                return (
+                  <button
+                    key={c}
+                    className={`turn-card suit-${suit}${on ? ' on' : ''}`}
+                    aria-pressed={on}
+                    onClick={() => toggle(c)}
+                    aria-label={cardStr(c)}
+                  >
+                    {RANKS[rank]}
+                    <span>{SUIT_SYMBOLS[suit]}</span>
+                  </button>
+                )
+              }),
+            )}
+          </div>
+        </div>
+      )}
     </Panel>
   )
 }
@@ -282,10 +342,17 @@ function FlopView({
   initialLine: string[]
 }) {
   const [file, setFile] = useState<Load<PfFile>>({ state: 'loading' })
-  const [st, setSt] = useState<PfState | null>(null)
+  const [st, setStRaw] = useState<PfState | null>(null)
   const [retry, setRetry] = useState(0)
   const spot = index.spot
-  const players = [spot.oop, spot.ip]
+  const players: [string, string] = [spot.oop, spot.ip]
+  const [bottom, setBottom] = useState(spot.oop)
+  // A player whose range is shown instead of the strategy at this point.
+  const [viewing, setViewing] = useState<0 | 1 | null>(null)
+  const setSt = (next: PfState | null) => {
+    setStRaw(next)
+    setViewing(null)
+  }
 
   useEffect(() => {
     if (!record) return
@@ -345,8 +412,23 @@ function FlopView({
 
   return (
     <div className="stack" style={{ gap: 12 }} data-testid="pf-view">
+      <PostflopTable
+        st={st}
+        players={players}
+        bottom={bottom}
+        viewing={viewing}
+        onSeat={(p) => setViewing(st.node.tag === 0 && st.node.player === p ? null : viewing === p ? null : p)}
+      />
+      <TableActions f={f} st={st} players={players} weights={weights} onStep={setSt} />
+      <div className="btn-row small muted" style={{ justifyContent: 'center' }}>
+        <span>Tap a seat to see that player’s range. Seat at the bottom:</span>
+        <select className="field" style={{ width: 80 }} value={bottom} onChange={(e) => setBottom(e.target.value)} aria-label="Seat at the bottom">
+          {players.map((p) => (
+            <option key={p}>{p}</option>
+          ))}
+        </select>
+      </div>
       <div className="pf-board">
-        <Cards cards={st.board} size="lg" />
         <div className="small">
           <div>
             Pot <b>{fmtChips(st.pot + st.invested[0] + st.invested[1])}</b>
@@ -387,6 +469,17 @@ function FlopView({
         )}
       </div>
 
+      {viewing !== null && !(st.node.tag === 0 && st.node.player === viewing) ? (
+        <PfRangeView
+          f={f}
+          st={st}
+          p={viewing}
+          name={players[viewing]}
+          weights={weights[viewing]}
+          actor={st.node.tag === 0 ? players[st.node.player] : null}
+          onBack={() => setViewing(null)}
+        />
+      ) : (
       <NodeView
         key={lineTokens(st).join('-')}
         f={f}
@@ -402,6 +495,100 @@ function FlopView({
         }}
         onBack={() => go(st.steps.length - 1)}
       />
+      )}
+    </div>
+  )
+}
+
+/** The actor's options as buttons under the table, with how often the range takes each. */
+function TableActions({
+  f,
+  st,
+  players,
+  weights,
+  onStep,
+}: {
+  f: PfFile
+  st: PfState
+  players: [string, string]
+  weights: [number[], number[]]
+  onStep: (s: PfState) => void
+}) {
+  const node = st.node
+  const g = useMemo(() => (node.tag === 0 ? gridView(f, st, weights[node.player]) : null), [f, st, node, weights])
+  if (node.tag !== 0 || !g) return null
+  const colours = pfColours(node.actions)
+  return (
+    <div className="table-actions" aria-label={`${players[node.player]}'s actions`}>
+      {node.actions.map((_, i) => {
+        const next = advance(f, st, { action: i })
+        const step = next?.steps[next.steps.length - 1]
+        const label = step?.kind === 'action' ? step.label : node.actions[i].kind
+        return (
+          <button
+            key={i}
+            className="btn btn-sm"
+            style={{ borderColor: colours[i] }}
+            disabled={!next}
+            onClick={() => next && onStep(next)}
+          >
+            {players[node.player]} {label.toLowerCase()} · {pct(g.totals[i], 0)}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** One player's range at this point, by hand class. */
+function PfRangeView({
+  f,
+  st,
+  p,
+  name,
+  weights,
+  actor,
+  onBack,
+}: {
+  f: PfFile
+  st: PfState
+  p: 0 | 1
+  name: string
+  weights: number[]
+  actor: string | null
+  onBack: () => void
+}) {
+  const r = useMemo(() => playerRange(f, st, weights, p), [f, st, weights, p])
+  const ones = useMemo(() => r.reach.map(() => [1]), [r])
+  const [hover, setHover] = useState<number | null>(null)
+  return (
+    <div className="solver-layout">
+      <div className="stack" style={{ gap: 10 }}>
+        <div>
+          <strong>{name}’s range</strong> on the {st.street} · {r.combos.toFixed(0)} combos
+        </div>
+        <StrategyGrid strategy={ones} colours={['var(--info)']} order={[0]} reach={r.reach} rangeHeight onHover={setHover} label={`${name} range`} />
+      </div>
+      <div className="stack" style={{ gap: 12 }}>
+        <Panel title={`${name}’s range`} tag={<span className="tag">Viewing</span>}>
+          <p style={{ marginTop: 0 }}>
+            The hands {name} can hold here, given the preflop range and {name}’s own actions so far. Each cell fills by how
+            much of that hand is left (hands that use a board card are out).
+          </p>
+          <p className="small" style={{ minHeight: '1.5em' }}>
+            {hover === null ? (
+              <span className="muted">Hover over or tap a hand for its weight.</span>
+            ) : (
+              <>
+                <code>{HAND_CLASSES[hover].name}</code>: {pct(r.reach[hover], 0)} of its combos
+              </>
+            )}
+          </p>
+          <button className="btn btn-sm" onClick={onBack}>
+            {actor ? `← Back to ${actor}’s strategy` : '← Back'}
+          </button>
+        </Panel>
+      </div>
     </div>
   )
 }
