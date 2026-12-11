@@ -1376,3 +1376,24 @@ a.pillar:hover {
   margin: 8px auto 0;
   max-width: 620px;
 }
+.why {
+  margin-top: 4px;
+  padding: 10px 14px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.why-title {
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+.why ul {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+}
+.why li + li {
+  margin-top: 4px;
+}
+.why-table td:first-child {
+  white-space: nowrap;
+}

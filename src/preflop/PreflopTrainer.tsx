@@ -15,6 +15,7 @@ import {
   type PreflopSolution,
   type SpotType,
 } from './data'
+import { explain } from './explain'
 import { PreflopTable } from './PreflopTable'
 import { StrategyGrid } from './StrategyGrid'
 import {
@@ -365,7 +366,8 @@ function Feedback({ sol, q, answer, onNext }: { sol: PreflopSolution; q: Questio
         .{' '}
         {g.grade !== 'best' && row[bestIdx] > 0.5 ? `Its main play is ${actionLabel(node.actions[bestIdx], node).toLowerCase()}.` : ''}
       </p>
-      <div className="grid-2" style={{ alignItems: 'start' }}>
+      <Why sol={sol} q={q} chosen={answer.action} />
+      <div className="grid-2" style={{ alignItems: 'start', marginTop: 12 }}>
         <StrategyGrid
           strategy={node.strategy}
           colours={colours}
@@ -392,6 +394,53 @@ function Feedback({ sol, q, answer, onNext }: { sol: PreflopSolution; q: Questio
           </div>
         </div>
       </div>
+    </div>
+  )
+}
+
+function Why({ sol, q, chosen }: { sol: PreflopSolution; q: Question; chosen: number }) {
+  const e = useMemo(() => explain(sol, q.spot.key, q.hand, q.cards), [sol, q])
+  const node = sol.nodes[q.spot.key]
+  const colours = actionColours(node)
+  const hasEv = e.actions.some((a) => a.ev !== undefined)
+  return (
+    <div className="why">
+      <div className="why-title">Why</div>
+      <ul>
+        {e.points.map((p, i) => (
+          <li key={i}>{p}</li>
+        ))}
+      </ul>
+      <div className="table-scroll">
+        <table className="data why-table">
+          <thead>
+            <tr>
+              <th>Action</th>
+              <th>Solution plays it</th>
+              {hasEv && <th>EV vs folding</th>}
+              <th>Everyone folds</th>
+            </tr>
+          </thead>
+          <tbody>
+            {e.actions.map((a) => (
+              <tr key={a.index} className={a.index === chosen ? 'hl' : undefined}>
+                <td>
+                  <span className="swatch" style={{ background: colours[a.index] }} /> {a.label}
+                  {a.index === chosen ? ' (your answer)' : ''}
+                </td>
+                <td>{Math.round(a.freq * 100)}%</td>
+                {hasEv && <td className={a.index === e.bestIndex ? 'good' : undefined}>{a.ev === undefined ? '–' : `${a.ev >= 0 ? '+' : '−'}${Math.abs(a.ev).toFixed(2)}bb`}</td>}
+                <td>{a.allFold === undefined ? '–' : `${Math.round(a.allFold * 100)}%`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {e.neighbours.length > 0 && (
+        <p className="small muted" style={{ margin: '8px 0 0' }}>
+          Nearby hands: {e.neighbours.map((n) => `${n.hand} ${n.text}`).join(' · ')}
+        </p>
+      )}
     </div>
   )
 }
