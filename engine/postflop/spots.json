@@ -9,6 +9,33 @@
       "tree": "lean",
       "targetPctPot": 0.3,
       "maxIterations": 1000
+    },
+    {
+      "id": "srp-sb-bb",
+      "label": "SB opens 3bb, BB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/F/R3/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "srp-co-bb",
+      "label": "CO opens 2.5bb, BB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/R2.5/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-bb-btn",
+      "label": "BTN opens 2.5bb, BB 3-bets to 10bb, BTN calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/R2.5/F/R10/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
     }
   ]
 }
