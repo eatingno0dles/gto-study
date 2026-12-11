@@ -26,6 +26,7 @@
   --suit-h: #d0342c;
   --suit-s: #16181b;
   --radius: 10px;
+  --scell-shadow: 0 0 3px rgba(0, 0, 0, 0.75);
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif;
 }
@@ -47,6 +48,7 @@
   --warn: #a8700a;
   --info: #2c6fbb;
   --card-face: #ffffff;
+  --scell-shadow: 0 0 1px #000, 0 0 2px #000, 0 0 3px rgba(0, 0, 0, 0.8);
 }
 
 @media (prefers-color-scheme: light) {
@@ -67,6 +69,7 @@
     --warn: #a8700a;
     --info: #2c6fbb;
     --card-face: #ffffff;
+    --scell-shadow: 0 0 1px #000, 0 0 2px #000, 0 0 3px rgba(0, 0, 0, 0.8);
   }
 }
 
@@ -1093,7 +1096,7 @@ a.pillar:hover {
   font-size: clamp(0.5rem, 1.5vw, 0.74rem);
   font-weight: 650;
   color: #fff;
-  text-shadow: 0 0 3px rgba(0, 0, 0, 0.75);
+  text-shadow: var(--scell-shadow);
 }
 .scell.out > b {
   color: var(--faint);
