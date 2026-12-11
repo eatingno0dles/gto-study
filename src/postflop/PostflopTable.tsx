@@ -26,13 +26,17 @@ export function PostflopTable({
   bottom,
   viewing,
   onSeat,
+  shown,
 }: {
   st: PfState
   /** Out-of-position and in-position player names. */
   players: [string, string]
   bottom: string
   viewing: 0 | 1 | null
-  onSeat: (p: 0 | 1) => void
+  /** When set, the two players' seats can be clicked. */
+  onSeat?: (p: 0 | 1) => void
+  /** Face-up hole cards per player (OOP, IP); null keeps them face down. */
+  shown?: [number[] | null, number[] | null]
 }) {
   const n = SEATS.length
   const base = Math.max(0, SEATS.indexOf(bottom))
@@ -65,11 +69,13 @@ export function PostflopTable({
         const bet = p !== null ? st.invested[p] : 0
         const [bx, by] = toward(pos, 0.5)
         const [dx, dy] = toward(pos, 0.7)
-        const cls = `fseat${folded ? ' folded' : ''}${p === toAct && !foldedOut ? ' to-act' : ''}${p !== null && viewing === p ? ' viewing' : ''}`
+        const cls = `fseat${p !== null && shown?.[p] && name === bottom ? ' hero' : ''}${folded ? ' folded' : ''}${p === toAct && !foldedOut ? ' to-act' : ''}${p !== null && viewing === p ? ' viewing' : ''}`
         const body = (
           <>
             <div className="fseat-cards">
-              {inHand && !folded ? (
+              {inHand && !folded && shown?.[p!] ? (
+                <Cards cards={shown[p!]!} />
+              ) : inHand && !folded ? (
                 <>
                   <CardBack />
                   <CardBack />
@@ -91,7 +97,7 @@ export function PostflopTable({
         )
         return (
           <div key={name}>
-            {p !== null ? (
+            {p !== null && onSeat ? (
               <button
                 type="button"
                 className={`${cls} fseat-btn`}

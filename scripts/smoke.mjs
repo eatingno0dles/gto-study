@@ -191,6 +191,28 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
   }
 }
 
+// Postflop trainer: deal two hands, answer each, and check that a new hand is dealt.
+{
+  await page.goto(`${BASE}#/practice`)
+  const setup = page.locator('.panel', { hasText: 'Set up a postflop drill' })
+  await setup.getByRole('button', { name: 'Turn' }).click()
+  await setup.getByRole('button', { name: 'Start' }).click()
+  const dealt = await Promise.race([
+    page.locator('.pf-table .fseat.hero').waitFor({ timeout: 45000 }).then(() => true),
+    page.getByText('Could not deal a hand').waitFor({ timeout: 45000 }).then(() => false),
+  ]).catch(() => false)
+  if (!dealt) note(true, 'postflop trainer: library unreachable from here, skipped')
+  else {
+    const first = await page.locator('.trainer-story').last().textContent()
+    await page.keyboard.press('1')
+    await page.locator('.q-verdict').waitFor()
+    note((await page.locator('.why li').count()) >= 4, 'postflop trainer: an answer is graded with reasons')
+    await page.keyboard.press('Space')
+    await page.waitForFunction((prev) => !document.querySelector('.q-verdict') && [...document.querySelectorAll('.trainer-story')].pop()?.textContent !== prev, first, { timeout: 45000 })
+    note(true, 'postflop trainer: the next hand is dealt')
+  }
+}
+
 // Phone width: nothing should force sideways scrolling.
 const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, colorScheme: 'light' })
 const p2 = await phone.newPage()

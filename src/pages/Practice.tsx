@@ -1,4 +1,5 @@
 import { Link } from '../lib/router'
+import { PostflopTrainer } from '../postflop/PostflopTrainer'
 import { PreflopTrainer } from '../preflop/PreflopTrainer'
 import { Panel } from '../ui/lesson'
 
@@ -14,14 +15,10 @@ export function Practice() {
       <h2 style={{ margin: '22px 0 12px' }}>Preflop trainer</h2>
       <PreflopTrainer />
 
-      <div className="grid-2" style={{ marginTop: 24 }}>
-        <Panel title="Postflop trainer" tag={<span className="tag tag-warn">Planned</span>}>
-          <ul style={{ marginTop: 0, marginBottom: 0 }}>
-            <li>Single decisions, one street, or a full hand from the flop to the river.</li>
-            <li>Grading by EV lost, with a short reason for each answer.</li>
-            <li>Fresh boards for each review, so you learn the pattern rather than the answer.</li>
-          </ul>
-        </Panel>
+      <h2 style={{ margin: '28px 0 12px' }}>Postflop trainer</h2>
+      <PostflopTrainer />
+
+      <div style={{ marginTop: 24 }}>
         <Panel title="Practice in the course">
           <p style={{ marginTop: 0 }}>
             Every study module has unlimited practice questions, playable toy games and a ten-question quiz.

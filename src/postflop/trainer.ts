@@ -1,0 +1,445 @@
+import { RANK_NAMES, RANK_PLURALS, rankOf, remainingDeck, suitOf, type Card, type Rng } from '../poker/cards'
+import { categoryOf, describeHand, evaluate } from '../poker/evaluator'
+import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile } from './format'
+import { advance, classOf, followLine, initialState, prob, type PfState } from './game'
+import type { Grade } from '../preflop/trainer'
+
+// The postflop trainer: deal both players a hand from their ranges, play the hand out with the
+// solved strategies, and stop at one of hero's decisions on the chosen street.
+
+export type TrainStreet = 'flop' | 'turn'
+
+export interface PfQuestion {
+  spot: string
+  /** Solved flop name, the library file key. */
+  flop: string
+  /** Tokens from the flop root to hero's decision. */
+  line: string[]
+  hero: 0 | 1
+  /** Hand index in each player's hand list (OOP, IP). */
+  hands: [number, number]
+  review?: boolean
+}
+
+/** Picks an index with probability proportional to its weight. */
+export function weightedIndex(weights: ArrayLike<number>, rng: Rng): number {
+  let total = 0
+  for (let i = 0; i < weights.length; i++) total += weights[i]
+  if (total <= 0) return -1
+  let x = rng() * total
+  for (let i = 0; i < weights.length; i++) {
+    x -= weights[i]
+    if (x < 0 && weights[i] > 0) return i
+  }
+  for (let i = weights.length - 1; i >= 0; i--) if (weights[i] > 0) return i
+  return -1
+}
+
+/** Each hand's preflop weight (how often the player arrives at the flop with it). */
+export function handWeights(f: PfFile, p: 0 | 1, classWeights: readonly number[], dead: readonly Card[] = []): Float64Array {
+  const n = handCount(f, p)
+  const out = new Float64Array(n)
+  for (let h = 0; h < n; h++) {
+    const [a, b] = handCards(f, p, h)
+    if (dead.includes(a) || dead.includes(b)) continue
+    out[h] = classWeights[classOf(a, b)]
+  }
+  return out
+}
+
+/**
+ * Plays one hand from the flop. Both hands are dealt from the preflop ranges, every action is
+ * drawn from the solved strategy for that exact hand, and turn cards avoid both hands. Each of
+ * hero's decisions on the chosen street can become the question; returns null when the hand
+ * ends before one does (or every one was skipped as automatic).
+ */
+export function playToDecision(
+  f: PfFile,
+  weights: [readonly number[], readonly number[]],
+  hero: 0 | 1,
+  street: TrainStreet,
+  rng: Rng,
+  opts: { keepPure?: number; stopChance?: number } = {},
+): { line: string[]; hands: [number, number]; st: PfState } | null {
+  const keepPure = opts.keepPure ?? 1
+  const stopChance = opts.stopChance ?? 0.6
+  const h = weightedIndex(handWeights(f, hero, weights[hero]), rng)
+  if (h < 0) return null
+  const heroCards = handCards(f, hero, h)
+  const v = weightedIndex(handWeights(f, (1 - hero) as 0 | 1, weights[1 - hero], heroCards), rng)
+  if (v < 0) return null
+  const hands: [number, number] = hero === 0 ? [h, v] : [v, h]
+  const dead = [...heroCards, ...handCards(f, (1 - hero) as 0 | 1, v)]
+
+  let st = initialState(f)
+  let fallback: PfState | null = null
+  for (let guard = 0; guard < 64; guard++) {
+    const node = st.node
+    if (node.tag === 3 || node.tag === 2) break
+    if (node.tag === 1) {
+      if (street === 'flop') break
+      const cards = node.cards.filter((c) => !dead.includes(c))
+      const next = advance(f, st, { card: cards[Math.floor(rng() * cards.length)] })
+      if (!next) break
+      st = next
+      continue
+    }
+    const p = node.player
+    const n = handCount(f, p)
+    const mix = node.actions.map((_, a) => prob(node, n, a, hands[p]))
+    if (p === hero && st.street === street) {
+      const pure = Math.max(...mix) >= 0.97
+      if (!pure || rng() < keepPure) {
+        if (rng() < stopChance) return { line: lineOf(st), hands, st }
+        fallback = st
+      }
+    }
+    const a = weightedIndex(mix, rng)
+    const next = a >= 0 ? advance(f, st, { action: a }) : null
+    if (!next) break
+    st = next
+  }
+  return fallback ? { line: lineOf(fallback), hands, st: fallback } : null
+}
+
+const lineOf = (st: PfState) => st.steps.map((s) => s.token)
+
+/** The decision state a question points at, or null if the line no longer fits the file. */
+export function questionState(f: PfFile, q: Pick<PfQuestion, 'line' | 'hero'>): (PfState & { node: PfDecision }) | null {
+  const st = followLine(f, q.line)
+  if (st.steps.length !== q.line.length || st.node.tag !== 0 || st.node.player !== q.hero) return null
+  return st as PfState & { node: PfDecision }
+}
+
+// ---------- Grading ----------
+
+export interface PfGraded {
+  grade: Grade
+  freq: number
+  /** The chosen action is a bet or raise at a size the solution rarely uses, but it does bet or raise this hand. */
+  sizeOnly: boolean
+  mix: number[]
+}
+
+const aggressive = (kind: string) => kind === 'bet' || kind === 'raise' || kind === 'allin'
+
+/**
+ * Graded by how often the solution takes the action with this exact hand: its most frequent action
+ * is best, 20% or more is correct, 3% or more an inaccuracy, less is wrong. Betting or raising a
+ * hand the solution mostly bets or raises, but at another size, is an inaccuracy rather than wrong.
+ */
+export function gradePf(node: PfDecision, n: number, hand: number, action: number): PfGraded {
+  const mix = node.actions.map((_, a) => prob(node, n, a, hand))
+  const freq = mix[action]
+  const top = Math.max(...mix)
+  let grade: Grade
+  if (freq >= top - 1e-6) grade = 'best'
+  else if (freq >= 0.2) grade = 'correct'
+  else if (freq >= 0.03) grade = 'inaccuracy'
+  else grade = 'wrong'
+  let sizeOnly = false
+  if ((grade === 'wrong' || grade === 'inaccuracy') && aggressive(node.actions[action].kind)) {
+    const agg = node.actions.reduce((s, a, i) => s + (aggressive(a.kind) ? mix[i] : 0), 0)
+    if (agg >= 0.5) {
+      grade = 'inaccuracy'
+      sizeOnly = true
+    }
+  }
+  return { grade, freq, sizeOnly, mix }
+}
+
+// ---------- Reading the hand ----------
+
+function straightHigh(mask: number): number {
+  for (let high = 12; high >= 4; high--) if (((mask >> (high - 4)) & 0x1f) === 0x1f) return high
+  return (mask & 0x100f) === 0x100f ? 3 : -1
+}
+
+const rankMask = (cards: readonly Card[]) => cards.reduce((m, c) => m | (1 << rankOf(c)), 0)
+const article = (word: string) => (/^[AE8]/i.test(word) ? 'an' : 'a')
+
+export interface HandRead {
+  /** "top pair, queen kicker" */
+  made: string
+  draws: string[]
+  /** Made-hand category (0 high card … 8 straight flush), from the evaluator. */
+  category: number
+  score: number
+}
+
+/** Describes hero's hand on the board: what it has made relative to the board, and its draws. */
+export function readHand(hole: readonly Card[], board: readonly Card[]): HandRead {
+  const score = evaluate([...hole, ...board])
+  const cat = categoryOf(score)
+  const boardRanks = [...new Set(board.map(rankOf))].sort((a, b) => b - a)
+  const [r1, r2] = hole.map(rankOf)
+  const pocket = r1 === r2
+  const boardHas = (r: number) => boardRanks.includes(r)
+  const boardPaired = boardRanks.length < board.length
+
+  let made: string
+  if (cat === 0) made = `no pair, ${RANK_NAMES[Math.max(r1, r2)].toLowerCase()}-high`
+  else if (cat === 1) {
+    const pairRank = (score >> 16) & 15
+    if (pocket && pairRank === r1) {
+      const above = boardRanks.filter((r) => r > r1).length
+      made = above === 0 ? `an overpair (${RANK_PLURALS[r1].toLowerCase()})` : `pocket ${RANK_PLURALS[r1].toLowerCase()} with ${above} board card${above > 1 ? 's' : ''} above`
+    } else if (!boardHas(r1) && !boardHas(r2)) {
+      made = `no pair of your own (the board is paired), ${RANK_NAMES[Math.max(r1, r2)].toLowerCase()}-high`
+    } else {
+      const pr = boardHas(r1) ? r1 : r2
+      const kicker = pr === r1 ? r2 : r1
+      const pos = boardRanks.indexOf(pr)
+      const which = pos === 0 ? 'top pair' : pos === boardRanks.length - 1 ? 'bottom pair' : pos === 1 ? 'second pair' : 'third pair'
+      made = `${which} (${RANK_PLURALS[pr].toLowerCase()}) with ${article(RANK_NAMES[kicker])} ${RANK_NAMES[kicker].toLowerCase()} kicker`
+    }
+  } else if (cat === 2) {
+    const usesBoardPair = boardPaired && !(boardHas(r1) && boardHas(r2) && !pocket)
+    made = boardHas(r1) && boardHas(r2) && !pocket ? 'two pair, using both your cards' : usesBoardPair ? 'two pair (one of them is the pair on the board)' : 'two pair'
+  } else if (cat === 3) {
+    made = pocket && boardHas(r1) ? `a set of ${RANK_PLURALS[r1].toLowerCase()}` : 'trips'
+  } else made = describeHand(score).toLowerCase().replace(/^(straight|flush|full house|four)/, (m) => `${article(m)} ${m}`)
+  made = made.replace(/^a four/, 'four')
+
+  const draws: string[] = []
+  if (board.length < 5) {
+    if (cat < 5) {
+      for (let s = 0; s < 4; s++) {
+        const mine = hole.filter((c) => suitOf(c) === s)
+        const onBoard = board.filter((c) => suitOf(c) === s)
+        if (!mine.length) continue
+        if (mine.length + onBoard.length === 4) {
+          const taken = new Set([...mine, ...onBoard].map(rankOf))
+          let top = 12
+          while (taken.has(top) && !mine.some((c) => rankOf(c) === top)) top--
+          const nut = mine.some((c) => rankOf(c) === top)
+          draws.push(nut ? 'the nut flush draw' : 'a flush draw')
+        } else if (board.length === 3 && mine.length + onBoard.length === 3) draws.push('a backdoor flush draw')
+      }
+    }
+    if (cat < 4) {
+      const all = rankMask([...hole, ...board])
+      const bm = rankMask(board)
+      let outs = 0
+      for (let r = 0; r < 13; r++) {
+        if (all & (1 << r)) continue
+        if (straightHigh(all | (1 << r)) >= 0 && straightHigh(bm | (1 << r)) < 0) outs++
+      }
+      if (outs >= 2) draws.push('an open-ended straight draw')
+      else if (outs === 1) draws.push('a gutshot straight draw')
+    }
+  }
+  return { made, draws, category: cat, score }
+}
+
+// ---------- Equity and range position ----------
+
+export interface WeightedHand {
+  cards: [number, number]
+  weight: number
+}
+
+/** A player's hands at this point with their weights (preflop weight × own actions), minus dead cards. */
+export function rangeHands(f: PfFile, st: PfState, p: 0 | 1, classWeights: readonly number[], dead: readonly Card[]): WeightedHand[] {
+  const n = handCount(f, p)
+  const block = new Set([...dead, ...st.board])
+  const out: WeightedHand[] = []
+  for (let h = 0; h < n; h++) {
+    const cards = handCards(f, p, h)
+    if (block.has(cards[0]) || block.has(cards[1])) continue
+    const w = classWeights[classOf(cards[0], cards[1])] * st.reach[p][h]
+    if (w > 1e-9) out.push({ cards, weight: w })
+  }
+  return out
+}
+
+/**
+ * Hero's showdown equity against a weighted range if all remaining cards are dealt with no more
+ * betting. Exact with one card to come; sampled on the flop.
+ */
+export function equityVs(hole: readonly Card[], range: readonly WeightedHand[], board: readonly Card[], rng: Rng, samples = 12000): number {
+  if (!range.length) return 0
+  const deadHero = new Set([...hole, ...board])
+  const need = 5 - board.length
+  // Always seven cards: two hole cards, the board, and the cards still to come.
+  const h = [...hole, ...board, 0, 0].slice(0, 7)
+  const v = [0, 0, ...board, 0, 0].slice(0, 7)
+  const base = 2 + board.length
+  let won = 0
+  let total = 0
+  if (need <= 1) {
+    for (const r of range) {
+      v[0] = r.cards[0]
+      v[1] = r.cards[1]
+      const deck = need ? remainingDeck([...deadHero, ...r.cards]) : [-1]
+      let w = 0
+      for (const c of deck) {
+        if (need) h[base] = v[base] = c
+        const a = evaluate(h)
+        const b = evaluate(v)
+        w += a > b ? 1 : a === b ? 0.5 : 0
+      }
+      won += (w / deck.length) * r.weight
+      total += r.weight
+    }
+    return total ? won / total : 0
+  }
+  const cum = new Float64Array(range.length)
+  let acc = 0
+  range.forEach((r, i) => (cum[i] = acc += r.weight))
+  const deck = remainingDeck([...deadHero])
+  for (let s = 0; s < samples; s++) {
+    const x = rng() * acc
+    let lo = 0
+    let hi = range.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (cum[mid] > x) hi = mid
+      else lo = mid + 1
+    }
+    const vc = range[lo].cards
+    v[0] = vc[0]
+    v[1] = vc[1]
+    let c1: number
+    let c2: number
+    do c1 = deck[Math.floor(rng() * deck.length)]
+    while (c1 === vc[0] || c1 === vc[1])
+    do c2 = deck[Math.floor(rng() * deck.length)]
+    while (c2 === vc[0] || c2 === vc[1] || c2 === c1)
+    h[base] = v[base] = c1
+    h[base + 1] = v[base + 1] = c2
+    const a = evaluate(h)
+    const b = evaluate(v)
+    won += a > b ? 1 : a === b ? 0.5 : 0
+    total++
+  }
+  return won / total
+}
+
+/** Share of a range (by weight) whose made hand right now beats hero's. */
+export function shareStronger(score: number, range: readonly WeightedHand[], board: readonly Card[]): number {
+  let better = 0
+  let total = 0
+  for (const r of range) {
+    total += r.weight
+    if (evaluate([...r.cards, ...board]) > score) better += r.weight
+  }
+  return total ? better / total : 0
+}
+
+// ---------- Why ----------
+
+export interface PfExplanation {
+  read: HandRead
+  /** Showdown equity against the opponent's range here. */
+  equity: number
+  /** Equity a call needs from the price alone, when facing a bet. */
+  need: number | null
+  /** Share of hero's own range here with a better made hand right now. */
+  stronger: number
+  villainCombos: number
+  points: string[]
+}
+
+const pctStr = (x: number) => `${Math.round(x * 100)}%`
+const listText = (items: string[]) =>
+  items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+
+/**
+ * Plain-language reasons for a postflop decision: what the hand is, how it does against the
+ * opponent's range, where it sits in hero's range, the price, and the usual role of the main action.
+ */
+export function explainPf(
+  f: PfFile,
+  st: PfState & { node: PfDecision },
+  hands: [number, number],
+  weights: [readonly number[], readonly number[]],
+  names: [string, string],
+  labels: string[],
+  rangeTotals: number[],
+  rng: Rng,
+): PfExplanation {
+  const hero = st.node.player
+  const villain = (1 - hero) as 0 | 1
+  const V = names[villain]
+  const hole = handCards(f, hero, hands[hero])
+  const read = readHand(hole, st.board)
+  const theirs = rangeHands(f, st, villain, weights[villain], hole)
+  const mine = rangeHands(f, st, hero, weights[hero], [])
+  const equity = equityVs(hole, theirs, st.board, rng)
+  const stronger = shareStronger(read.score, mine, st.board)
+  const villainCombos = theirs.reduce((s, r) => s + r.weight, 0)
+  const toCall = st.invested[villain] - st.invested[hero]
+  const potNow = st.pot + st.invested[0] + st.invested[1]
+  const need = toCall > 0 ? toCall / (potNow + toCall) : null
+  const n = handCount(f, hero)
+  const mix = st.node.actions.map((_, a) => prob(st.node, n, a, hands[hero]))
+  const order = mix.map((_, i) => i).sort((a, b) => mix[b] - mix[a])
+  const main = st.node.actions[order[0]]
+  const mixText = (m: number[]) =>
+    listText(
+      m
+        .map((x, i) => ({ x, i }))
+        .filter((e) => e.x >= 0.01)
+        .sort((a, b) => b.x - a.x)
+        .map((e) => `${labels[e.i].toLowerCase()} ${pctStr(e.x)}`),
+    )
+
+  const points: string[] = []
+  points.push(`You have ${read.made}${read.draws.length ? `, plus ${listText(read.draws)}` : ''}.`)
+  points.push(
+    `Against the ${Math.round(villainCombos)} combos ${V} can hold here, it has ${pctStr(equity)} equity if the hand is checked down from here.`,
+  )
+  if (need !== null) {
+    const verdict =
+      equity >= need + 0.05
+        ? 'This hand has more than that.'
+        : equity < need - 0.05
+          ? 'This hand has less, so continuing has to come from draws, bluffs it can catch later, or a raise.'
+          : 'This hand is close to that line.'
+    points.push(`A call puts in ${fmtBb(toCall)} to win ${fmtBb(potNow)}, so it needs ${pctStr(need)} equity from the price alone. ${verdict}`)
+  }
+  points.push(
+    stronger < 0.005
+      ? 'Nothing in your own range here has a better made hand right now.'
+      : `About ${pctStr(stronger)} of your own range here has a better made hand right now.`,
+  )
+  points.push(`With your whole range here the solution plays ${mixText(rangeTotals)}; with this hand, ${mixText(mix)}.`)
+
+  const draws = read.draws.filter((d) => !d.includes('backdoor')).length > 0
+  if (aggressive(main.kind)) {
+    if (equity >= 0.6) points.push(`Betting or raising is for value: plenty of worse hands in ${V}'s range still continue.`)
+    else if (equity < 0.45)
+      points.push(
+        draws
+          ? `This is a semi-bluff: it wins the pot when ${V} folds now, and its draws can still make the best hand when called.`
+          : `This works as a bluff: it rarely wins at showdown, so it gains mainly when ${V} folds hands that beat it.`,
+      )
+    else points.push(`A hand in the middle like this can bet to deny equity and to get value from weaker pairs and draws.`)
+  } else if (main.kind === 'check') {
+    if (equity >= 0.7) points.push(`Strong hands sometimes check too, which keeps your checks from being only weak hands and lets ${V} bet.`)
+    else if (equity >= 0.45)
+      points.push(`Medium-strength hands often check: they win at showdown often enough, but a bet gets called mostly by better hands.`)
+    else
+      points.push(
+        draws
+          ? `Checking takes a free look at the next card with the draw and keeps the pot small while behind.`
+          : `Weak hands that make poor bluffs check, hoping to see a free card or get to showdown cheaply.`,
+      )
+  } else if (main.kind === 'call') {
+    points.push(
+      need !== null && equity >= need
+        ? `Calling is enough: the hand beats enough of ${V}'s betting range, and raising would mostly fold out worse hands.`
+        : `The price alone is not quite enough, but the hand can improve or catch bluffs later, so the solution continues.`,
+    )
+  } else if (main.kind === 'fold') {
+    points.push(`Too little equity for the price, and too little chance to win on later streets.`)
+  }
+  if (mix[order[1]] >= 0.2)
+    points.push(
+      `The solution mixes ${labels[order[0]].toLowerCase()} and ${labels[order[1]].toLowerCase()} with this hand. At equilibrium a mixed hand earns about the same either way, so both are fine.`,
+    )
+  return { read, equity, need, stronger, villainCombos, points }
+}
+
+const fmtBb = (chips: number) => `${Number((chips / CHIPS_PER_BB).toFixed(2))}bb`

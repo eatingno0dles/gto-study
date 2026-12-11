@@ -90,11 +90,24 @@ async function get(url: string): Promise<Response> {
 export const loadIndex = (spot: string) =>
   cached(indexCache, spot, async () => (await (await get(`${LIBRARY_BASE}/${spot}/index.json`)).json()) as PfIndex)
 
-export const loadFlop = (spot: string, file: string) =>
-  cached(fileCache, `${spot}/${file}`, async () => {
+/** Decoded flops are 3–10 MB each, so only the most recently used few are kept. */
+const MAX_FLOPS = 6
+
+export function loadFlop(spot: string, file: string): Promise<PfFile> {
+  const key = `${spot}/${file}`
+  const hit = fileCache.get(key)
+  if (hit) {
+    fileCache.delete(key)
+    fileCache.set(key, hit)
+    return hit
+  }
+  const p = cached(fileCache, key, async () => {
     const packed = new Uint8Array(await (await get(`${LIBRARY_BASE}/${spot}/${file}`)).arrayBuffer())
     return decodeFile(decompress(packed))
   })
+  while (fileCache.size > MAX_FLOPS) fileCache.delete(fileCache.keys().next().value!)
+  return p
+}
 
 export function describeLoadError(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e)
