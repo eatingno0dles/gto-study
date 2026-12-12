@@ -10,6 +10,7 @@ import * as m8 from './modules/m8'
 import * as m9 from './modules/m9'
 import * as m10 from './modules/m10'
 import * as m11 from './modules/m11'
+import * as m12 from './modules/m12'
 import type { StudyModule } from './types'
 
 export const MODULES: StudyModule[] = [
@@ -140,6 +141,8 @@ export const MODULES: StudyModule[] = [
     title: 'Equity realization in depth',
     summary: 'Realization measured from solved spots, and planning a hand across streets.',
     minutes: 25,
+    Lesson: m12.Lesson,
+    gate: m12.gate,
   },
   {
     id: 'm13',

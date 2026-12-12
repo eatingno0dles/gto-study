@@ -9,8 +9,8 @@ It is a personal, non-commercial project. Everything runs in the browser; progre
 
 | Part | State |
 |---|---|
-| Study course, modules 0–11 | Written, with interactive widgets and quizzes (modules 7–11 use solved preflop ranges, flops, turns and rivers) |
-| Study course, modules 12–14 | Planned |
+| Study course, modules 0–12 | Written, with interactive widgets and quizzes (modules 7–12 use solved preflop ranges, flops, turns and rivers) |
+| Study course, modules 13–14 | Planned (after the custom solver) |
 | Preflop trainer | Live: table view, EV grading, explanations |
 | Preflop solver browser | Live: GTOpen solutions, no rake and 5% rake |
 | Postflop browser | Live: nine spots × 80 solved flops on Cloudflare R2; rivers solved in the browser (WebAssembly) |
