@@ -7,7 +7,7 @@
 
 const SIZE_LIST = /^\s*(\d+(\.\d+)?(%|x|c)|a|e)(\s*,\s*(\d+(\.\d+)?(%|x|c)|a|e)){0,2}\s*$/i
 const FLOP = /^([2-9TJQKA][cdhs]){3}$/
-const SPOTS = ['srp-btn-bb', 'srp-co-bb', 'srp-sb-bb', '3bp-bb-btn']
+const SPOTS = ['srp-btn-bb', 'srp-co-bb', 'srp-sb-bb', '3bp-bb-btn', 'srp-hj-bb', 'srp-utg-bb', '3bp-bb-sb', '3bp-sb-btn', '3bp-btn-co']
 
 const json = (body, status, cors) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...cors } })

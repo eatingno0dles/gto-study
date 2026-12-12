@@ -35,12 +35,12 @@ export interface FlopSummary {
   strong: [number, number]
   /** Share with top pair or better, [OOP, IP]. */
   topPlus: [number, number]
-  /** OOP's first decision. */
-  oop: NodeSummary
+  /** OOP's first decision (hand types left out to keep the course bundle small). */
+  oop: Pick<NodeSummary, 'actions' | 'freq'>
   /** IP after OOP checks. */
   ipVsCheck: NodeSummary
-  /** OOP facing IP's smallest bet after checking. */
-  oopVsBet: NodeSummary | null
+  /** OOP facing IP's smallest bet after checking (hand types left out). */
+  oopVsBet: Pick<NodeSummary, 'actions' | 'freq'> | null
 }
 
 export interface SpotSummaryPf {
@@ -129,6 +129,8 @@ function shares(f: PfFile, weights: readonly [readonly number[], readonly number
   return out
 }
 
+const actionsOnly = (n: NodeSummary) => ({ actions: n.actions, freq: n.freq })
+
 export function summariseFlop(
   f: PfFile,
   weights: readonly [readonly number[], readonly number[]],
@@ -147,9 +149,9 @@ export function summariseFlop(
     share: meta.share,
     equity: [r3(meta.equity[0]), r3(meta.equity[1])],
     ...shares(f, weights),
-    oop: summarise(f, root, weights[0]),
+    oop: actionsOnly(summarise(f, root, weights[0])),
     ipVsCheck: summarise(f, afterCheck, weights[1]),
-    oopVsBet: vsBet && vsBet.node.tag === 0 ? summarise(f, vsBet, weights[0]) : null,
+    oopVsBet: vsBet && vsBet.node.tag === 0 ? actionsOnly(summarise(f, vsBet, weights[0])) : null,
   }
 }
 

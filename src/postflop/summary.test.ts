@@ -92,12 +92,8 @@ describe.skipIf(!!process.env.UPDATE_PF_SUMMARY)('postflop summary file', () => 
     for (const spot of s.spots) {
       expect(spot.flops.length).toBe(80)
       for (const f of spot.flops) {
-        for (const node of [f.oop, f.ipVsCheck, f.oopVsBet]) {
-          if (!node) continue
-          expect(node.freq.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 2)
-          const share = HAND_TYPES.reduce((a, t) => a + node.byType[t].share, 0)
-          expect(share).toBeCloseTo(1, 2)
-        }
+        for (const node of [f.oop, f.ipVsCheck, f.oopVsBet]) if (node) expect(node.freq.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 2)
+        expect(HAND_TYPES.reduce((a, t) => a + f.ipVsCheck.byType[t].share, 0)).toBeCloseTo(1, 2)
       }
     }
   })

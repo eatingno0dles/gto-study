@@ -46,16 +46,18 @@ export function textureOf(flop: string): Texture {
   return 'low'
 }
 
-const checkIdx = (n: NodeSummary) => n.actions.indexOf('check')
-const betShare = (n: NodeSummary) => 1 - (checkIdx(n) >= 0 ? n.freq[checkIdx(n)] : 0)
+/** The parts of a node summary every node has. */
+type Acts = Pick<NodeSummary, 'actions' | 'freq'>
+const checkIdx = (n: Acts) => n.actions.indexOf('check')
+const betShare = (n: Acts) => 1 - (checkIdx(n) >= 0 ? n.freq[checkIdx(n)] : 0)
 /** Share of the range using each bet size, by label ("bet 33" → 33). */
-function sizes(n: NodeSummary): { size: number; freq: number }[] {
+function sizes(n: Acts): { size: number; freq: number }[] {
   return n.actions.map((a, i) => ({ a, f: n.freq[i] })).filter((x) => x.a.startsWith('bet')).map((x) => ({ size: Number(x.a.split(' ')[1]), freq: x.f }))
 }
-const smallBet = (n: NodeSummary) => sizes(n).sort((a, b) => a.size - b.size)[0]
-const bigBet = (n: NodeSummary) => sizes(n).sort((a, b) => b.size - a.size)[0]
-const foldShare = (n: NodeSummary) => (n.actions.indexOf('fold') >= 0 ? n.freq[n.actions.indexOf('fold')] : 0)
-const raiseShare = (n: NodeSummary) => n.actions.reduce((s, a, i) => s + (a.startsWith('raise') || a === 'allin' ? n.freq[i] : 0), 0)
+const smallBet = (n: Acts) => sizes(n).sort((a, b) => a.size - b.size)[0]
+const bigBet = (n: Acts) => sizes(n).sort((a, b) => b.size - a.size)[0]
+const foldShare = (n: Acts) => (n.actions.indexOf('fold') >= 0 ? n.freq[n.actions.indexOf('fold')] : 0)
+const raiseShare = (n: Acts) => n.actions.reduce((s, a, i) => s + (a.startsWith('raise') || a === 'allin' ? n.freq[i] : 0), 0)
 
 /** Share-weighted average of a per-flop number over some flops. */
 function avg(flops: FlopSummary[], f: (x: FlopSummary) => number): number {
@@ -103,7 +105,7 @@ function Bar({ parts }: { parts: { label: string; value: number; colour: string 
   )
 }
 
-function nodeParts(n: NodeSummary) {
+function nodeParts(n: Acts) {
   const bets = n.actions.map((a, i) => ({ a, i })).filter((x) => x.a.startsWith('bet') || x.a.startsWith('raise'))
   const shades = ['var(--act-raise)', 'color-mix(in srgb, var(--act-raise) 65%, #5a0f12)']
   return n.actions.map((a, i) => ({
@@ -515,7 +517,7 @@ export function Lesson() {
       <Section title="Where these numbers come from">
         <p>
           Module 7 ended with two players seeing a flop. This module is about the first bets after it, using the site’s
-          solved flop library: four common heads-up pots, each solved on 80 flops chosen to stand for all 1,755 different
+          solved flop library: {S.spots.length} common heads-up pots, each solved on 80 flops chosen to stand for all 1,755 different
           flops, with the ranges from Module 7.
         </p>
         <ul>

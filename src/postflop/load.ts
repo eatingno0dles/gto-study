@@ -59,6 +59,11 @@ export const PF_SPOTS: { id: string; label: string }[] = [
   { id: 'srp-co-bb', label: 'CO opens, BB calls' },
   { id: 'srp-sb-bb', label: 'SB opens, BB calls' },
   { id: '3bp-bb-btn', label: 'BTN opens, BB 3-bets, BTN calls' },
+  { id: 'srp-hj-bb', label: 'HJ opens, BB calls' },
+  { id: 'srp-utg-bb', label: 'UTG opens, BB calls' },
+  { id: '3bp-bb-sb', label: 'SB opens, BB 3-bets, SB calls' },
+  { id: '3bp-sb-btn', label: 'BTN opens, SB 3-bets, BTN calls' },
+  { id: '3bp-btn-co', label: 'CO opens, BTN 3-bets, CO calls' },
 ]
 
 /** The solve-request Worker (engine/solve-request); empty until it is deployed. */

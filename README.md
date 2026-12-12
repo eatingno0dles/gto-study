@@ -13,7 +13,7 @@ It is a personal, non-commercial project. Everything runs in the browser; progre
 | Study course, modules 11–14 | Planned |
 | Preflop trainer | Live: table view, EV grading, explanations |
 | Preflop solver browser | Live: GTOpen solutions, no rake and 5% rake |
-| Postflop browser | Live: four spots × 80 solved flops on Cloudflare R2; rivers solved in the browser (WebAssembly) |
+| Postflop browser | Live: nine spots × 80 solved flops on Cloudflare R2; rivers solved in the browser (WebAssembly) |
 | Postflop trainer | Live: flop and turn decisions from real deals, graded by solver frequency |
 | Custom sizes | Turns re-solved in the browser with your sizes; exact flops with your sizes solved on request (GitHub runner, via `engine/solve-request`) |
 
