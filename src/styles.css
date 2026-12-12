@@ -1569,3 +1569,26 @@ a.pillar:hover {
   white-space: nowrap;
   overflow: hidden;
 }
+
+/* ---------- Module 11: equity buckets ---------- */
+.bucket-bar {
+  display: inline-block;
+  width: 90px;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  overflow: hidden;
+  vertical-align: middle;
+}
+.bucket-bar span {
+  display: block;
+  height: 100%;
+}
+.bucket-chart td:last-child {
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .bucket-bar {
+    width: 56px;
+  }
+}

@@ -9,6 +9,7 @@ import * as m7 from './modules/m7'
 import * as m8 from './modules/m8'
 import * as m9 from './modules/m9'
 import * as m10 from './modules/m10'
+import * as m11 from './modules/m11'
 import type { StudyModule } from './types'
 
 export const MODULES: StudyModule[] = [
@@ -129,6 +130,8 @@ export const MODULES: StudyModule[] = [
     title: 'The river and blockers',
     summary: 'Value thresholds, choosing bluffs and bluff-catchers, and when blockers matter.',
     minutes: 30,
+    Lesson: m11.Lesson,
+    gate: m11.gate,
   },
   {
     id: 'm12',

@@ -9,8 +9,8 @@ import { MODULES } from './curriculum'
 const ready = MODULES.filter((m) => m.gate)
 
 describe('study modules', () => {
-  it('has lessons and gates for modules 0 to 10', () => {
-    expect(ready.map((m) => m.id)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10'])
+  it('has lessons and gates for modules 0 to 11', () => {
+    expect(ready.map((m) => m.id)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11'])
     for (const m of ready) expect(m.Lesson).toBeTypeOf('function')
   })
 

@@ -70,9 +70,9 @@ await page.goto(`${BASE}#/settings`)
 await page.getByLabel(/Unlock every module/).check()
 await page.goto(`${BASE}#/study`)
 await page.screenshot({ path: `${OUT}/study.png`, fullPage: true })
-note((await page.locator('a.module-row').count()) === 11, 'eleven modules are open after unlocking')
+note((await page.locator('a.module-row').count()) === 12, 'twelve modules are open after unlocking')
 
-for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10']) {
+for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11']) {
   await page.goto(`${BASE}#/study/${id}`)
   await page.locator('.lesson').waitFor()
   note((await page.locator('.lesson-section').count()) >= 4, `${id}: lesson sections render`)
@@ -117,6 +117,12 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm
     }
     await play.getByRole('button', { name: 'Reveal the bot' }).click()
     note(await play.getByText(/The bot bluffed \d+% of its air hands/).isVisible(), 'm4: caller game reveals the bot')
+  }
+  if (id === 'm11') {
+    const ex = page.locator('.panel', { hasText: 'River explorer' })
+    note((await ex.locator('.bucket-chart tbody tr').count()) === 10, 'm11: river explorer shows ten equity buckets')
+    await ex.getByRole('button', { name: 'BB facing the bet' }).click()
+    note(await ex.getByText('Calls or raises').isVisible(), 'm11: river explorer switches to the caller')
   }
   if (id === 'm10') {
     const ex = page.locator('.panel', { hasText: 'Turn explorer' })
@@ -243,7 +249,7 @@ await p2.evaluate(() =>
     JSON.stringify({ version: 1, modules: {}, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
   ),
 )
-for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10']) {
+for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11']) {
   await p2.goto(`${BASE}#/study/${id}`)
   await p2.reload()
   await p2.locator('.lesson').waitFor()

@@ -4,12 +4,12 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { decompress } from 'fzstd'
 import { describe, expect, it } from 'vitest'
-import { cardStr, rankOf, suitOf } from '../poker/cards'
-import { decodeFile, handCount, type PfDecision, type PfFile } from './format'
-import { advance, initialState, prob, type PfState } from './game'
+import { cardStr } from '../poker/cards'
+import { decodeFile, handCount, type PfDecision } from './format'
+import { prob } from './game'
 import { LIBRARY_BASE } from './load'
 import { comboIndex, decodeRiverTree, subgameInputs } from './river'
-import type { MenuResult, SizingSummary } from './sizing'
+import { blank, lineTo, type MenuResult, type SizingSummary } from './sizing'
 import { HAND_TYPES, handType, type HandType } from './summary'
 
 // River sizing experiments for module 9: real BTN vs BB ranges reach a river along two lines, and
@@ -21,42 +21,6 @@ const PKG = resolve(process.cwd(), 'engine/river-wasm/pkg')
 
 const MENUS = ['33%', '75%', '150%', '33%, 75%, 150%']
 const FLOPS = ['AsKh7d', 'Ks7h4d', 'Qs9h4d', 'Ts6h3d', '9s8h3d', 'As8s2h', 'KsTh6h', '7s6h3d']
-
-/** A blank card: low, of a suit that makes no flush draw worse, not on the board. */
-function blank(cards: number[], board: number[]): number {
-  const suitCount = (s: number) => board.filter((c) => suitOf(c) === s).length
-  const ok = cards.filter((c) => !board.includes(c) && !board.some((b) => rankOf(b) === rankOf(c)) && rankOf(c) <= 4)
-  ok.sort((a, b) => suitCount(suitOf(a)) - suitCount(suitOf(b)) || rankOf(a) - rankOf(b))
-  return ok[0] ?? cards.find((c) => !board.includes(c))!
-}
-
-function act(f: PfFile, st: PfState, pick: (kind: string, amount: number) => boolean): PfState {
-  if (st.node.tag !== 0) throw new Error('not a decision')
-  const i = st.node.actions.findIndex((a) => pick(a.kind, a.amount))
-  if (i < 0) throw new Error('action missing')
-  return advance(f, st, { action: i })!
-}
-function deal(f: PfFile, st: PfState): PfState {
-  if (st.node.tag !== 1) throw new Error('not a deal')
-  return advance(f, st, { card: blank(st.node.cards, st.board) })!
-}
-
-function lineTo(f: PfFile, line: 'barrel' | 'checked'): PfState {
-  let st = initialState(f)
-  const check = (k: string) => k === 'check'
-  const call = (k: string) => k === 'call'
-  const smallestBet = (s: PfState) => {
-    const n = s.node as PfDecision
-    const m = Math.min(...n.actions.filter((a) => a.kind === 'bet').map((a) => a.amount))
-    return (k: string, a: number) => k === 'bet' && a === m
-  }
-  st = act(f, st, check)
-  st = line === 'barrel' ? act(f, act(f, st, smallestBet(st)), call) : act(f, st, check)
-  st = deal(f, st)
-  st = act(f, st, check)
-  st = line === 'barrel' ? act(f, act(f, st, smallestBet(st)), call) : act(f, st, check)
-  return st
-}
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000
 
