@@ -1,7 +1,8 @@
 import { RANK_NAMES, RANK_PLURALS, rankOf, remainingDeck, suitOf, type Card, type Rng } from '../poker/cards'
 import { categoryOf, describeHand, evaluate } from '../poker/evaluator'
-import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile } from './format'
+import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile, type PfNode, type RiverInfo } from './format'
 import { advance, classOf, followLine, initialState, prob, type PfState } from './game'
+import { enterRiver } from './river'
 import type { Grade } from '../preflop/trainer'
 
 // The postflop trainer: deal both players a hand from their ranges, play the hand out with the
@@ -453,3 +454,92 @@ export function explainPf(
 }
 
 const fmtBb = (chips: number) => `${Number((chips / CHIPS_PER_BB).toFixed(2))}bb`
+
+// ---------- Full hands ----------
+
+/** Solves the river after `card` from state `st` and returns the river subtree (or a terminal). */
+export type RiverSolve = (st: PfState, card: number) => Promise<{ root: PfNode; info: RiverInfo | null }>
+
+/** Deals both players a hand from their preflop ranges. */
+export function dealHands(f: PfFile, weights: [readonly number[], readonly number[]], hero: 0 | 1, rng: Rng): [number, number] | null {
+  const h = weightedIndex(handWeights(f, hero, weights[hero]), rng)
+  if (h < 0) return null
+  const v = weightedIndex(handWeights(f, (1 - hero) as 0 | 1, weights[1 - hero], handCards(f, hero, h)), rng)
+  if (v < 0) return null
+  return hero === 0 ? [h, v] : [v, h]
+}
+
+/**
+ * Plays on from `st` until it is hero's turn or the hand is over: the opponent acts with the solved
+ * strategy for its exact hand, turn and river cards avoid both hands, and rivers are solved by `solve`.
+ */
+export async function playToHero(
+  f: PfFile,
+  st: PfState,
+  hands: [number, number],
+  hero: 0 | 1,
+  rng: Rng,
+  solve: RiverSolve,
+): Promise<PfState> {
+  const dead = [...handCards(f, 0, hands[0]), ...handCards(f, 1, hands[1])]
+  for (let guard = 0; guard < 64; guard++) {
+    const node = st.node
+    if (node.tag === 3) return st
+    if (node.tag === 0) {
+      if (node.player === hero) return st
+      const n = handCount(f, node.player)
+      const a = weightedIndex(
+        node.actions.map((_, i) => prob(node, n, i, hands[node.player])),
+        rng,
+      )
+      st = advance(f, st, { action: Math.max(0, a) })!
+      continue
+    }
+    if (node.tag === 1) {
+      const cards = node.cards.filter((c) => !dead.includes(c) && !st.board.includes(c))
+      st = advance(f, st, { card: cards[Math.floor(rng() * cards.length)] })!
+      continue
+    }
+    // River deal: solved separately for this exact line.
+    const left = Array.from({ length: 52 }, (_, c) => c).filter((c) => !dead.includes(c) && !st.board.includes(c))
+    const card = left[Math.floor(rng() * left.length)]
+    const { root, info } = await solve(st, card)
+    st = enterRiver(st, card, root, info)
+  }
+  throw new Error('The hand did not finish')
+}
+
+export interface HandOutcome {
+  /** 'fold': someone folded; 'showdown': cards compared. */
+  kind: 'fold' | 'showdown'
+  /** Winner (0 OOP, 1 IP), or null for a split pot. */
+  winner: 0 | 1 | null
+  /** Final pot in chips. */
+  pot: number
+  /** Each player's hand description at showdown. */
+  made?: [string, string]
+}
+
+/** "flush, ace-high", "two pair, kings and sevens", "pair of nines", "king-high". */
+const showdownName = (score: number) => {
+  const d = describeHand(score)
+  return d[0].toLowerCase() + d.slice(1).replace(/\b(Ace|King|Queen|Jack|Ten|Nine|Eight|Seven|Six|Five|Four|Three|Two|Aces|Kings|Queens|Jacks|Tens|Nines|Eights|Sevens|Sixes|Fives|Fours|Threes|Twos|Deuces)\b/g, (w) => w.toLowerCase())
+}
+
+export function handOutcome(f: PfFile, st: PfState, hands: [number, number]): HandOutcome {
+  const pot = st.pot + st.invested[0] + st.invested[1]
+  const last = [...st.steps].reverse().find((s) => s.kind === 'action')
+  if (last && last.kind === 'action' && last.action.kind === 'fold') return { kind: 'fold', winner: (1 - last.player) as 0 | 1, pot }
+  const c0 = handCards(f, 0, hands[0])
+  const c1 = handCards(f, 1, hands[1])
+  // Run out any cards still to come (an all-in before the river is decided at showdown).
+  const board = [...st.board]
+  const a = evaluate([...c0, ...board])
+  const b = evaluate([...c1, ...board])
+  return {
+    kind: 'showdown',
+    winner: a > b ? 0 : b > a ? 1 : null,
+    pot,
+    made: [showdownName(a), showdownName(b)],
+  }
+}

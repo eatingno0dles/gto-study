@@ -245,6 +245,41 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
   }
 }
 
+// Postflop trainer, full hands: play one hand to the end, taking non-fold actions.
+{
+  // Leave and come back so the trainer starts from its setup again.
+  await page.goto(`${BASE}#/`)
+  await page.goto(`${BASE}#/practice`)
+  const setup = page.locator('.panel', { hasText: 'Set up a postflop drill' })
+  await setup.getByRole('button', { name: 'Play full hands' }).click()
+  await setup.getByRole('button', { name: 'Start' }).click()
+  let finished = false
+  let decisions = 0
+  for (let guard = 0; guard < 30 && !finished; guard++) {
+    const state = await Promise.race([
+      page.locator('.act-btn:not([disabled])').first().waitFor({ timeout: 60000 }).then(() => 'decide'),
+      page.getByRole('button', { name: 'Continue the hand' }).waitFor({ timeout: 60000 }).then(() => 'feedback'),
+      page.getByRole('button', { name: 'Next hand' }).waitFor({ timeout: 60000 }).then(() => 'over'),
+      page.getByText('Something went wrong').waitFor({ timeout: 60000 }).then(() => 'error'),
+    ]).catch(() => 'timeout')
+    if (state === 'decide') {
+      const btns = page.locator('.act-btn:not([disabled])')
+      const texts = await btns.allTextContents()
+      const i = Math.max(0, texts.findIndex((t) => !/Fold/.test(t)))
+      await btns.nth(i).click()
+      decisions++
+    } else if (state === 'feedback') {
+      await page.getByRole('button', { name: 'Continue the hand' }).click()
+      await page.waitForTimeout(300)
+    } else {
+      finished = state === 'over'
+      if (state !== 'over') note(false, `postflop full hand: ${state}`)
+      break
+    }
+  }
+  note(finished && (await page.getByText(/Showdown|folds/).first().isVisible()), `postflop full hand: played to the end (${decisions} decisions)`)
+}
+
 // Phone width: nothing should force sideways scrolling.
 const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, colorScheme: 'light' })
 const p2 = await phone.newPage()

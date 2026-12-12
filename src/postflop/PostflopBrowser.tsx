@@ -22,7 +22,7 @@ import {
 import { PF_SPOTS, describeLoadError, isCustomSpot, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { CustomFlopPanel } from './CustomSolve'
 import { PostflopTable } from './PostflopTable'
-import { checkSizes, decodeRiverTree, graftRiver, graftSubgame, riverInputs, solvedRiver, subgameInputs, type RiverSettings } from './river'
+import { checkSizes, decodeRiverTree, graftRiver, graftSubgame, riverInputs, riverSettings, solvedRiver, subgameInputs, type RiverSettings } from './river'
 import { describeRiverError, solveRiver, type RiverProgress } from './riverClient'
 
 // ---------- URL state: #/solver?pf=<spot>&f=<flop>&pl=<line> (shared with the preflop browser's s and l) ----------
@@ -55,21 +55,6 @@ const STRATA: Record<string, string> = {
 
 const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`
 const mb = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`
-
-/** River solves use the library's own river sizes and thresholds, so they continue the stored tree. */
-function riverSettings(index: PfIndex): RiverSettings {
-  const s = index.settings
-  const [bet, raise] = s.sizes.river ?? ['75%', '3x']
-  return {
-    bet,
-    raise,
-    addAllinThreshold: s.addAllinThreshold ?? 1.5,
-    forceAllinThreshold: s.forceAllinThreshold ?? 0.15,
-    mergingThreshold: s.mergingThreshold ?? 0.1,
-    targetPctPot: s.targetPctPot ?? 0.3,
-    maxIterations: 600,
-  }
-}
 
 /** A board written with suit symbols, for menus. */
 const boardText = (flop: string) =>

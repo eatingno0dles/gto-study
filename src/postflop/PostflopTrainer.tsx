@@ -1,17 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SUIT_SYMBOLS, rankOf, suitOf, RANKS } from '../poker/cards'
 import { loadSolution } from '../preflop/data'
 import { StrategyGrid } from '../preflop/StrategyGrid'
 import { GRADE_INFO, isMiss, spotWeight, type SpotRecord } from '../preflop/trainer'
 import { Stat } from '../ui/controls'
 import { Panel } from '../ui/lesson'
-import { handCards, handCount, type PfDecision, type PfFile } from './format'
-import { actionLabel, classOf, fmtChips, gridView, pfColours, pfOrder, type PfState } from './game'
+import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile } from './format'
+import { actionLabel, advance, classOf, fmtChips, gridView, initialState, lineTokens, pfColours, pfOrder, type PfState } from './game'
 import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
+import { comboIndex, decodeRiverTree, riverInputs, riverSettings } from './river'
+import { describeRiverError, solveRiver } from './riverClient'
 import {
+  dealHands,
   explainPf,
   gradePf,
+  handOutcome,
+  playToHero,
+  type RiverSolve,
   playToDecision,
   questionState,
   readHand,
@@ -27,6 +33,7 @@ import {
 
 type Seat = 'oop' | 'ip'
 interface Setup {
+  mode: 'single' | 'full'
   spots: string[]
   seats: Seat[]
   streets: TrainStreet[]
@@ -108,7 +115,7 @@ async function makeQuestion(setup: Setup, records: Records): Promise<Prepared> {
 }
 
 export function PostflopTrainer() {
-  const [setup, setSetup] = useState<Setup>({ spots: [PF_SPOTS[0].id], seats: ['oop', 'ip'], streets: ['flop'], skipPure: true })
+  const [setup, setSetup] = useState<Setup>({ mode: 'single', spots: [PF_SPOTS[0].id], seats: ['oop', 'ip'], streets: ['flop'], skipPure: true })
   const [records, setRecords] = useState<Records>(loadRecords)
   const [cur, setCur] = useState<Prepared | null>(null)
   const [started, setStarted] = useState(false)
@@ -191,12 +198,21 @@ export function PostflopTrainer() {
   }, [started, cur, answer, loading, answerWith, next])
 
   const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
-  const ready = setup.spots.length > 0 && setup.seats.length > 0 && setup.streets.length > 0
+  const ready = setup.spots.length > 0 && setup.seats.length > 0 && (setup.mode === 'full' || setup.streets.length > 0)
 
   if (!started) {
     return (
       <Panel title="Set up a postflop drill">
         <div className="stack">
+          <ChipRow
+            label="Mode"
+            items={[
+              ['single', 'Single decisions'],
+              ['full', 'Play full hands'],
+            ]}
+            on={[setup.mode]}
+            onToggle={(v) => setSetup({ ...setup, mode: v as Setup['mode'] })}
+          />
           <ChipRow label="Spots" items={PF_SPOTS.map((s) => [s.id, s.label])} on={setup.spots} onToggle={(v) => setSetup({ ...setup, spots: toggle(setup.spots, v) })} />
           <ChipRow
             label="Your seat"
@@ -207,6 +223,8 @@ export function PostflopTrainer() {
             on={setup.seats}
             onToggle={(v) => setSetup({ ...setup, seats: toggle(setup.seats, v as Seat) })}
           />
+{setup.mode === 'single' && (
+            <>
           <ChipRow
             label="Street"
             items={[
@@ -220,6 +238,8 @@ export function PostflopTrainer() {
             <input type="checkbox" checked={setup.skipPure} onChange={(e) => setSetup({ ...setup, skipPure: e.target.checked })} />
             <span>Skip most automatic decisions (hands the solution plays one way 97%+ of the time)</span>
           </label>
+            </>
+          )}
           <div className="btn-row">
             <button
               className="btn btn-primary"
@@ -227,7 +247,7 @@ export function PostflopTrainer() {
               onClick={() => {
                 ahead.current = null
                 setStarted(true)
-                void next()
+                if (setup.mode === 'single') void next()
               }}
             >
               Start
@@ -235,13 +255,28 @@ export function PostflopTrainer() {
             <span className="muted small">Keys: 1–5 to answer, Space for the next hand.</span>
           </div>
           <p className="muted small" style={{ margin: 0 }}>
-            Both players are dealt a real hand from their preflop ranges, and the hand is played out with the solved strategies until
-            it is your turn on the chosen street. Rivers are not drilled yet. Each new flop is a 1–3 MB download.
+            {setup.mode === 'single'
+              ? 'Both players are dealt a real hand from their preflop ranges, and the hand is played out with the solved strategies until it is your turn on the chosen street.'
+              : 'Both players are dealt a real hand. You make every decision for your seat; your opponent plays the solved strategy for its exact cards, and the hand runs from the flop to a fold or a showdown. Rivers are solved in your browser when they come.'}{' '}
+            Each new flop is a 1–3 MB download.
           </p>
         </div>
       </Panel>
     )
   }
+
+  if (setup.mode === 'full')
+    return (
+      <FullHand
+        setup={setup}
+        records={records}
+        onRecords={(r) => {
+          setRecords(r)
+          saveRecords(r)
+        }}
+        onExit={() => setStarted(false)}
+      />
+    )
 
   return (
     <>
@@ -301,12 +336,15 @@ function Question({
   loading,
   onAnswer,
   onNext,
+  full = false,
 }: {
   p: Prepared
   answer: { action: number; graded: PfGraded } | null
   loading: boolean
   onAnswer: (a: number) => void
   onNext: () => void
+  /** Full-hand mode: the opponent's cards stay hidden and the button continues the hand. */
+  full?: boolean
 }) {
   const { q, f, index, st } = p
   const players: [string, string] = [index.spot.oop, index.spot.ip]
@@ -321,14 +359,7 @@ function Question({
   const potNow = st.pot + st.invested[0] + st.invested[1]
   const shown: [number[] | null, number[] | null] = [null, null]
   shown[hero] = heroCards
-  if (answer) shown[villain] = villainCards
-
-  // The story so far, street by street.
-  const story: { street: string; cards: number[]; acts: string[] }[] = [{ street: 'Flop', cards: st.board.slice(0, 3), acts: [] }]
-  for (const s of st.steps) {
-    if (s.kind === 'card') story.push({ street: story.length === 1 ? 'Turn' : 'River', cards: [s.card], acts: [] })
-    else story[story.length - 1].acts.push(s.player === hero ? `you ${s.label.toLowerCase()}` : `${players[s.player]} ${thirdPerson(s.label)}`)
-  }
+  if (answer && !full) shown[villain] = villainCards
 
   return (
     <Panel
@@ -336,19 +367,12 @@ function Question({
       tag={<span className={`tag${q.review ? ' tag-warn' : ''}`}>{q.review ? 'Review of a miss' : `${st.street[0].toUpperCase()}${st.street.slice(1)}`}</span>}
     >
       <PostflopTable st={st} players={players} bottom={players[hero]} viewing={null} shown={shown} />
-      <p className="trainer-story">
-        You hold <strong>{heroCards.map(cardText).join(' ')}</strong> in the {players[hero]}.{' '}
-        {story.map((s, i) => (
-          <span key={i}>
-            {s.street} {s.cards.map(cardText).join(' ')}
-            {s.acts.length ? `: ${s.acts.join(', ')}` : ''}.{' '}
-          </span>
-        ))}
+      <Story st={st} players={players} hero={hero} heroCards={heroCards}>
         <span className="muted">
           Pot {fmtChips(potNow)}
           {toCall > 0 ? ` · ${fmtChips(toCall)} to call` : ''}
         </span>
-      </p>
+      </Story>
       <div className="btn-row" style={{ marginTop: 14, justifyContent: 'center' }}>
         {node.actions.map((_, i) => (
           <button
@@ -363,8 +387,29 @@ function Question({
           </button>
         ))}
       </div>
-      {answer && <Feedback p={p} labels={labels} answer={answer} loading={loading} onNext={onNext} villainCards={villainCards} />}
+      {answer && <Feedback p={p} labels={labels} answer={answer} loading={loading} onNext={onNext} villainCards={villainCards} full={full} />}
     </Panel>
+  )
+}
+
+/** The hand so far, street by street: "Flop K♠ 4♥ 2♦: BB checks, you bet 1.8bb (33%)." */
+function Story({ st, players, hero, heroCards, children }: { st: PfState; players: [string, string]; hero: 0 | 1; heroCards: number[]; children?: ReactNode }) {
+  const story: { street: string; cards: number[]; acts: string[] }[] = [{ street: 'Flop', cards: st.board.slice(0, 3), acts: [] }]
+  for (const s of st.steps) {
+    if (s.kind === 'card') story.push({ street: story.length === 1 ? 'Turn' : 'River', cards: [s.card], acts: [] })
+    else story[story.length - 1].acts.push(s.player === hero ? `you ${s.label.toLowerCase()}` : `${players[s.player]} ${thirdPerson(s.label)}`)
+  }
+  return (
+    <p className="trainer-story">
+      You hold <strong>{heroCards.map(cardText).join(' ')}</strong> in the {players[hero]}.{' '}
+      {story.map((s, i) => (
+        <span key={i}>
+          {s.street} {s.cards.map(cardText).join(' ')}
+          {s.acts.length ? `: ${s.acts.join(', ')}` : ''}.{' '}
+        </span>
+      ))}
+      {children}
+    </p>
   )
 }
 
@@ -375,6 +420,7 @@ function Feedback({
   loading,
   onNext,
   villainCards,
+  full,
 }: {
   p: Prepared
   labels: string[]
@@ -382,6 +428,7 @@ function Feedback({
   loading: boolean
   onNext: () => void
   villainCards: number[]
+  full: boolean
 }) {
   const { q, f, index, st, weights } = p
   const hero = q.hero
@@ -414,7 +461,11 @@ function Feedback({
           : g.grade !== 'best' && g.mix[best] > 0.5
             ? `Its main play is ${labels[best].toLowerCase()}. `
             : ''}
-        {players[1 - hero]} held <strong>{villainCards.map(cardText).join(' ')}</strong> ({theirRead.made}).
+        {!full && (
+          <>
+            {players[1 - hero]} held <strong>{villainCards.map(cardText).join(' ')}</strong> ({theirRead.made}).
+          </>
+        )}
       </p>
       <div className="why">
         <div className="why-title">Why</div>
@@ -445,14 +496,16 @@ function Feedback({
             20% or more is correct, 3% or more an inaccuracy, less is wrong. Betting a hand the solution bets, at another size,
             counts as an inaccuracy.
           </p>
-          {isMiss(g.grade) && !q.review && <p style={{ margin: 0 }}>This hand will come back in a few questions.</p>}
+          {isMiss(g.grade) && !q.review && !full && <p style={{ margin: 0 }}>This hand will come back in a few questions.</p>}
           <div className="btn-row">
             <button className="btn btn-primary" autoFocus onClick={onNext} disabled={loading}>
-              {loading ? 'Dealing…' : 'Next hand'}
+              {loading ? (full ? 'Playing on…' : 'Dealing…') : full ? 'Continue the hand' : 'Next hand'}
             </button>
-            <a className="btn btn-ghost" href={link}>
-              Open in solver
-            </a>
+            {!full && (
+              <a className="btn btn-ghost" href={link}>
+                Open in solver
+              </a>
+            )}
           </div>
         </div>
       </div>
@@ -461,3 +514,300 @@ function Feedback({
 }
 
 const colours = (st: PfState & { node: PfDecision }) => pfColours(st.node.actions)
+
+// ---------- Full hands ----------
+
+interface Played {
+  street: string
+  label: string
+  graded: PfGraded
+  best: string
+}
+interface HandSetup {
+  f: PfFile
+  index: PfIndex
+  weights: [number[], number[]]
+  hero: 0 | 1
+  hands: [number, number]
+  flop: string
+  spot: string
+}
+
+const START_BB = 100
+
+function FullHand({
+  setup,
+  records,
+  onRecords,
+  onExit,
+}: {
+  setup: Setup
+  records: Records
+  onRecords: (r: Records) => void
+  onExit: () => void
+}) {
+  const [hand, setHand] = useState<HandSetup | null>(null)
+  const [st, setSt] = useState<PfState | null>(null)
+  const [busy, setBusy] = useState<string | null>('Dealing…')
+  const [error, setError] = useState<string | null>(null)
+  const [answer, setAnswer] = useState<{ action: number; graded: PfGraded } | null>(null)
+  const [log, setLog] = useState<Played[]>([])
+  const [session, setSession] = useState({ hands: 0, decisions: 0, good: 0, net: 0 })
+  const started = useRef(false)
+
+  const solverFor = useCallback(
+    (h: HandSetup): RiverSolve =>
+      async (s, card) => {
+        if (Math.min(s.stacks[0], s.stacks[1]) <= 0) return { root: { tag: 3 }, info: null }
+        setBusy('Solving the river in your browser…')
+        const inp = riverInputs(h.f, s, h.weights, card)
+        // Both actual hands stay in the solve, even if their line was rare for their range.
+        for (const p of [0, 1] as const) {
+          const [a, b] = handCards(h.f, p, h.hands[p])
+          const arr = p === 0 ? inp.oop : inp.ip
+          const i = comboIndex(a, b)
+          arr[i] = Math.max(arr[i], 0.001)
+        }
+        const r = await solveRiver(inp, riverSettings(h.index), (pr) => setBusy(`Solving the river in your browser… ${pr.iterations} iterations`))
+        return { root: decodeRiverTree(r.tree, r.hands, h.f), info: r.info }
+      },
+    [],
+  )
+
+  const finish = useCallback(
+    (h: HandSetup, s: PfState) => {
+      setSt(s)
+      setBusy(null)
+      if (s.node.tag !== 0) {
+        const out = handOutcome(h.f, s, h.hands)
+        const invested = START_BB - s.stacks[h.hero] / CHIPS_PER_BB
+        const won = out.winner === h.hero ? out.pot : out.winner === null ? out.pot / 2 : 0
+        setSession((x) => ({ ...x, hands: x.hands + 1, net: x.net + won / CHIPS_PER_BB - invested }))
+      }
+    },
+    [],
+  )
+
+  const deal = useCallback(async () => {
+    setError(null)
+    setBusy('Dealing…')
+    setAnswer(null)
+    setLog([])
+    try {
+      const keys = setup.spots.flatMap((spot) => setup.seats.map((seat) => ({ spot, hero: (seat === 'oop' ? 0 : 1) as 0 | 1 })))
+      const k = keys[weightedIndex(keys.map((x) => spotWeight(records[recordKey(x.spot, x.hero, 'flop')])), Math.random)]
+      const index = await loadIndex(k.spot)
+      const rec = index.flops[weightedIndex(index.flops.map((x) => x.share), Math.random)]
+      const [f, weights] = await Promise.all([loadFlop(k.spot, rec.file), rangesFor(index)])
+      const hands = dealHands(f, weights, k.hero, Math.random)
+      if (!hands) throw new Error('Could not deal a hand on this flop. Try again.')
+      const h: HandSetup = { f, index, weights, hero: k.hero, hands, flop: rec.flop, spot: k.spot }
+      setHand(h)
+      setSt(null)
+      const s = await playToHero(f, initialState(f), hands, k.hero, Math.random, solverFor(h))
+      finish(h, s)
+    } catch (e) {
+      setBusy(null)
+      setError(e instanceof Error && e.message.length > 20 ? e.message : describeRiverError(e))
+    }
+  }, [setup, records, solverFor, finish])
+
+  useEffect(() => {
+    if (started.current) return
+    started.current = true
+    void deal()
+  }, [deal])
+
+  const answerWith = useCallback(
+    (action: number) => {
+      if (!hand || !st || st.node.tag !== 0 || answer || busy) return
+      const node = st.node
+      const graded = gradePf(node, handCount(hand.f, hand.hero), hand.hands[hand.hero], action)
+      const labels = node.actions.map((a) => actionLabel(a, st, hand.hero))
+      const best = graded.mix.indexOf(Math.max(...graded.mix))
+      setAnswer({ action, graded })
+      setLog((l) => [...l, { street: st.street, label: labels[action], graded, best: labels[best] }])
+      const miss = isMiss(graded.grade)
+      setSession((x) => ({ ...x, decisions: x.decisions + 1, good: x.good + (graded.grade === 'best' || graded.grade === 'correct' ? 1 : 0) }))
+      const key = recordKey(hand.spot, hand.hero, st.street)
+      onRecords({ ...records, [key]: { recent: [miss ? 0 : 1, ...(records[key]?.recent ?? [])].slice(0, RECENT) } })
+    },
+    [hand, st, answer, busy, records, onRecords],
+  )
+
+  const carryOn = useCallback(async () => {
+    if (!hand || !st || !answer) return
+    setBusy('Playing on…')
+    try {
+      const after = advance(hand.f, st, { action: answer.action })!
+      setAnswer(null)
+      setSt(after)
+      const s = await playToHero(hand.f, after, hand.hands, hand.hero, Math.random, solverFor(hand))
+      finish(hand, s)
+    } catch (e) {
+      setBusy(null)
+      setError(describeRiverError(e))
+    }
+  }, [hand, st, answer, solverFor, finish])
+
+  const over = !!st && st.node.tag !== 0 && !busy
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || busy) return
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+      if (st && st.node.tag === 0 && !answer) {
+        const k = Number(e.key)
+        if (k >= 1 && k <= st.node.actions.length) answerWith(k - 1)
+      } else if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault()
+        void (over ? deal() : carryOn())
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [st, answer, busy, over, answerWith, carryOn, deal])
+
+  return (
+    <>
+      <div className="stats">
+        <Stat label="Hands played" value={session.hands} />
+        <Stat label="Decisions" value={session.decisions} />
+        <Stat label="Best or correct" value={session.decisions ? pct(session.good / session.decisions) : '–'} />
+        <Stat
+          label="Won or lost"
+          value={`${session.net >= 0 ? '+' : '−'}${Math.abs(session.net).toFixed(1)}bb`}
+          tone={session.net > 0 ? 'good' : session.net < 0 ? 'bad' : undefined}
+        />
+      </div>
+      {error && (
+        <Panel title="Something went wrong">
+          <p className="bad" style={{ marginTop: 0 }}>
+            {error}
+          </p>
+          <button className="btn btn-sm" onClick={() => void deal()}>
+            Deal a new hand
+          </button>
+        </Panel>
+      )}
+      {hand && st && st.node.tag === 0 && !busy ? (
+        <Question
+          p={{
+            q: { spot: hand.spot, flop: hand.flop, line: lineTokens(st), hero: hand.hero, hands: hand.hands },
+            f: hand.f,
+            index: hand.index,
+            weights: hand.weights,
+            st: st as PfState & { node: PfDecision },
+          }}
+          answer={answer}
+          loading={!!busy}
+          onAnswer={answerWith}
+          onNext={() => void carryOn()}
+          full
+        />
+      ) : hand && st && over ? (
+        <HandOver hand={hand} st={st} log={log} onNext={() => void deal()} />
+      ) : (
+        hand &&
+        st && (
+          <Panel title={`${hand.index.spot.label} · you are ${[hand.index.spot.oop, hand.index.spot.ip][hand.hero]}`}>
+            <PostflopTable st={st} players={[hand.index.spot.oop, hand.index.spot.ip]} bottom={[hand.index.spot.oop, hand.index.spot.ip][hand.hero]} viewing={null} shown={hand.hero === 0 ? [holeOf(hand.f, 0, hand.hands[0]), null] : [null, holeOf(hand.f, 1, hand.hands[1])]} />
+          </Panel>
+        )
+      )}
+      {busy && (
+        <p className="muted" role="status">
+          {busy}
+        </p>
+      )}
+      <div className="btn-row">
+        <button className="btn btn-ghost btn-sm" onClick={onExit}>
+          ← Change drill
+        </button>
+      </div>
+    </>
+  )
+}
+
+function HandOver({ hand, st, log, onNext }: { hand: HandSetup; st: PfState; log: Played[]; onNext: () => void }) {
+  const players: [string, string] = [hand.index.spot.oop, hand.index.spot.ip]
+  const hero = hand.hero
+  const villain = (1 - hero) as 0 | 1
+  const out = handOutcome(hand.f, st, hand.hands)
+  const heroCards = holeOf(hand.f, hero, hand.hands[hero])
+  const villainCards = holeOf(hand.f, villain, hand.hands[villain])
+  const invested = START_BB - st.stacks[hero] / CHIPS_PER_BB
+  const won = out.winner === hero ? out.pot : out.winner === null ? out.pot / 2 : 0
+  const net = won / CHIPS_PER_BB - invested
+  const shown: [number[] | null, number[] | null] = [null, null]
+  shown[hero] = heroCards
+  shown[villain] = villainCards
+  const result =
+    out.kind === 'fold'
+      ? out.winner === hero
+        ? `${players[villain]} folds. You win the ${fmtChips(out.pot)} pot.`
+        : `You fold. ${players[villain]} wins the ${fmtChips(out.pot)} pot.`
+      : out.winner === null
+        ? `Showdown: a split pot of ${fmtChips(out.pot)}.`
+        : out.winner === hero
+          ? `Showdown: your ${out.made![hero]} beats ${players[villain]}’s ${out.made![villain]}. You win ${fmtChips(out.pot)}.`
+          : `Showdown: ${players[villain]}’s ${out.made![villain]} beats your ${out.made![hero]}. ${players[villain]} wins ${fmtChips(out.pot)}.`
+  const link = `#/solver?${new URLSearchParams({ pf: hand.spot, f: hand.flop, pl: lineTokens(st).join('-') }).toString()}`
+  return (
+    <Panel title={`${hand.index.spot.label} · you are ${players[hero]}`} tag={<span className="tag">Hand over</span>}>
+      <PostflopTable st={st} players={players} bottom={players[hero]} viewing={null} shown={shown} />
+      <Story st={st} players={players} hero={hero} heroCards={heroCards} />
+      <div className={`q-feedback ${net >= 0 ? 'ok' : 'no'}`} style={{ marginTop: 10 }}>
+        <div className={`q-verdict ${net > 0 ? 'good' : net < 0 ? 'bad' : ''}`}>
+          {result}{' '}
+          <span className="muted" style={{ fontWeight: 500 }}>
+            ({net >= 0 ? '+' : '−'}
+            {Math.abs(net).toFixed(1)}bb for you, counting the preflop chips)
+          </span>
+        </div>
+        <p style={{ margin: '6px 0 10px' }}>
+          {players[villain]} held <strong>{villainCards.map(cardText).join(' ')}</strong>.
+        </p>
+        {log.length > 0 ? (
+          <div className="table-scroll">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Street</th>
+                  <th>You</th>
+                  <th>Grade</th>
+                  <th>Solution with your hand</th>
+                </tr>
+              </thead>
+              <tbody>
+                {log.map((d, i) => (
+                  <tr key={i}>
+                    <td>{d.street[0].toUpperCase() + d.street.slice(1)}</td>
+                    <td>{d.label}</td>
+                    <td className={GRADE_INFO[d.graded.grade].tone === 'good' ? 'good' : GRADE_INFO[d.graded.grade].tone === 'bad' ? 'bad' : 'warn'}>
+                      {GRADE_INFO[d.graded.grade].label} · {pct(d.graded.freq)}
+                    </td>
+                    <td>
+                      {d.best} {pct(Math.max(...d.graded.mix))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="muted small">You had no decision to make: the hand ended before your turn.</p>
+        )}
+        <div className="btn-row" style={{ marginTop: 10 }}>
+          <button className="btn btn-primary" autoFocus onClick={onNext}>
+            Next hand
+          </button>
+          <a className="btn btn-ghost" href={link}>
+            Replay in the solver
+          </a>
+        </div>
+      </div>
+    </Panel>
+  )
+}

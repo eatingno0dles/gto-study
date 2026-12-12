@@ -9,8 +9,9 @@ import {
   type PfRiverDeal,
   type RiverInfo,
 } from './format'
-import { parseCard } from '../poker/cards'
+import { cardStr, parseCard } from '../poker/cards'
 import { actionToken, classOf, type PfState } from './game'
+import type { PfIndex } from './load'
 
 // River re-solves: the library stores flop and turn only, so each river is solved in the browser
 // (engine/river-wasm, run in a Web Worker) and grafted onto the stored tree.
@@ -208,4 +209,36 @@ export function checkSizes(text: string, raise: boolean): string | null {
   const ok = raise ? /^(\d+(\.\d+)?(%|x)|a)$/i : /^(\d+(\.\d+)?%|a|e)$/i
   const bad = parts.find((p) => !ok.test(p))
   return bad ? `"${bad}" is not a size. Use ${raise ? '"3x", "100%" or "a"' : '"50%", "a" (all-in) or "e" (geometric)'}.` : null
+}
+
+/** River solves use the library's own river sizes and thresholds, so they continue the stored tree. */
+export function riverSettings(index: PfIndex): RiverSettings {
+  const s = index.settings
+  const [bet, raise] = s.sizes.river ?? ['75%', '3x']
+  return {
+    bet,
+    raise,
+    addAllinThreshold: s.addAllinThreshold ?? 1.5,
+    forceAllinThreshold: s.forceAllinThreshold ?? 0.15,
+    mergingThreshold: s.mergingThreshold ?? 0.1,
+    targetPctPot: s.targetPctPot ?? 0.3,
+    maxIterations: 600,
+  }
+}
+
+/**
+ * The state after a river card whose subtree was solved separately. Unlike advance(), nothing is
+ * grafted onto the (cached, shared) library file. `root` may be a terminal when nobody can bet.
+ */
+export function enterRiver(st: PfState, card: number, root: PfNode, info: RiverInfo | null): PfState {
+  return {
+    ...st,
+    node: root,
+    steps: [...st.steps, { kind: 'card', card, token: cardStr(card) }],
+    board: [...st.board, card],
+    street: 'river',
+    pot: st.pot + st.invested[0] + st.invested[1],
+    invested: [0, 0],
+    river: info,
+  }
 }

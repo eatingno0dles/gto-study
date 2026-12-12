@@ -5,7 +5,8 @@ import { mulberry32, parseCards } from '../poker/cards'
 import { decodeFile, handCards, handCount, type PfFile } from './format'
 import { prob } from './game'
 import { LIBRARY_BASE } from './load'
-import { equityVs, gradePf, playToDecision, questionState, rangeHands, readHand, shareStronger } from './trainer'
+import { initialState, advance } from './game'
+import { dealHands, equityVs, gradePf, handOutcome, playToDecision, playToHero, questionState, rangeHands, readHand, shareStronger, weightedIndex } from './trainer'
 
 describe('reading a hand', () => {
   const read = (hole: string, board: string) => readHand(parseCards(hole), parseCards(board))
@@ -100,5 +101,33 @@ describe.skipIf(!real)('playing to a decision on a solved flop', () => {
     }
     const range = rangeHands(f, { ...questionState(f, { line: [], hero: 0 })! }, 1, w, [])
     expect(range.length).toBeGreaterThan(100)
+  })
+
+  it('plays whole hands: the opponent acts, cards come, and every hand ends in a fold or a showdown', async () => {
+    const rng = mulberry32(11)
+    let decisions = 0
+    const kinds = new Set<string>()
+    for (let i = 0; i < 60; i++) {
+      const hero = (i % 2) as 0 | 1
+      const hands = dealHands(f, [w, w], hero, rng)!
+      // A stand-in river solver: the hand goes straight to showdown on the river.
+      let st = await playToHero(f, initialState(f), hands, hero, rng, async () => ({ root: { tag: 3 }, info: null }))
+      while (st.node.tag === 0) {
+        expect(st.node.player).toBe(hero)
+        decisions++
+        const node = st.node
+        const n = handCount(f, hero)
+        const a = weightedIndex(node.actions.map((_, k) => prob(node, n, k, hands[hero])), rng)
+        st = await playToHero(f, advance(f, st, { action: a })!, hands, hero, rng, async () => ({ root: { tag: 3 }, info: null }))
+      }
+      const out = handOutcome(f, st, hands)
+      kinds.add(out.kind)
+      expect(out.pot).toBeGreaterThan(0)
+      if (out.kind === 'showdown') expect(st.board.length).toBe(5)
+      const cards = [...handCards(f, 0, hands[0]), ...handCards(f, 1, hands[1]), ...st.board]
+      expect(new Set(cards).size).toBe(cards.length)
+    }
+    expect(decisions).toBeGreaterThan(60)
+    expect(kinds.has('showdown')).toBe(true)
   })
 })
