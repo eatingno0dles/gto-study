@@ -70,9 +70,9 @@ await page.goto(`${BASE}#/settings`)
 await page.getByLabel(/Unlock every module/).check()
 await page.goto(`${BASE}#/study`)
 await page.screenshot({ path: `${OUT}/study.png`, fullPage: true })
-note((await page.locator('a.module-row').count()) === 10, 'ten modules are open after unlocking')
+note((await page.locator('a.module-row').count()) === 11, 'eleven modules are open after unlocking')
 
-for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']) {
+for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10']) {
   await page.goto(`${BASE}#/study/${id}`)
   await page.locator('.lesson').waitFor()
   note((await page.locator('.lesson-section').count()) >= 4, `${id}: lesson sections render`)
@@ -117,6 +117,12 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']) {
     }
     await play.getByRole('button', { name: 'Reveal the bot' }).click()
     note(await play.getByText(/The bot bluffed \d+% of its air hands/).isVisible(), 'm4: caller game reveals the bot')
+  }
+  if (id === 'm10') {
+    const ex = page.locator('.panel', { hasText: 'Turn explorer' })
+    note((await ex.locator('tbody tr').count()) >= 3, 'm10: turn explorer lists turn-card classes')
+    await ex.getByRole('button', { name: 'Flop checked through' }).click()
+    note(await ex.getByRole('link', { name: 'Open this line in the solver' }).isVisible(), 'm10: turn explorer switches lines')
   }
   if (id === 'm9') {
     const menus = page.locator('.panel', { hasText: 'One river, four size menus' })
@@ -237,7 +243,7 @@ await p2.evaluate(() =>
     JSON.stringify({ version: 1, modules: {}, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
   ),
 )
-for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']) {
+for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10']) {
   await p2.goto(`${BASE}#/study/${id}`)
   await p2.reload()
   await p2.locator('.lesson').waitFor()

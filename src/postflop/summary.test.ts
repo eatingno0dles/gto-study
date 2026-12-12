@@ -6,12 +6,13 @@ import { describe, expect, it } from 'vitest'
 import { parseCards } from '../poker/cards'
 import { decodeFile } from './format'
 import { LIBRARY_BASE, PF_SPOTS, type PfIndex } from './load'
-import { HAND_TYPES, handType, summariseFlop, type PostflopSummary } from './summary'
+import { HAND_TYPES, TURN_CLASSES, handType, summariseFlop, summariseTurns, turnClass, type PostflopSummary, type TurnSummary } from './summary'
 
 // The course's postflop numbers come from src/study/data/postflop-summary.json. Rebuilding it
 // downloads every solved flop (about 650 MB): UPDATE_PF_SUMMARY=1 npx vitest run src/postflop/summary.test.ts
 
 const OUT = resolve(process.cwd(), 'src/study/data/postflop-summary.json')
+const TURN_OUT = resolve(process.cwd(), 'src/study/data/turn-summary.json')
 
 describe('hand types', () => {
   const t = (hole: string, board: string) => handType(parseCards(hole), parseCards(board))
@@ -32,6 +33,56 @@ describe('hand types', () => {
     expect(t('AcQd', '7s7h7d')).toBe('air')
     expect(t('8c8d', '7s7h7d')).toBe('strong')
   })
+})
+
+describe('turn classes', () => {
+  const c = (flop: string, turn: string) => turnClass(parseCards(flop), parseCards(turn)[0])
+  it('names what a turn card changes', () => {
+    expect(c('Ks7h2d', '7c')).toBe('pair')
+    expect(c('Ks7s2d', '4s')).toBe('flush')
+    expect(c('Ks7h5d', '6c')).toBe('straight')
+    expect(c('9s7h2d', 'Ac')).toBe('over')
+    expect(c('Ks9h2d', '3c')).toBe('blank')
+  })
+})
+
+describe.skipIf(!!process.env.UPDATE_TURN_SUMMARY)('turn summary file', () => {
+  it('covers every flop with both lines', () => {
+    const s = JSON.parse(readFileSync(TURN_OUT, 'utf8')) as TurnSummary
+    expect(s.flops.length).toBe(80)
+    for (const f of s.flops)
+      for (const line of [f.cbetCalled, f.checked]) {
+        const n = TURN_CLASSES.reduce((a, k) => a + (line.byClass[k]?.n ?? 0), 0)
+        expect(n).toBeGreaterThan(40)
+        expect(HAND_TYPES.reduce((a, t) => a + line.ipByType[t].share, 0)).toBeCloseTo(1, 2)
+      }
+  })
+})
+
+describe.skipIf(!process.env.UPDATE_TURN_SUMMARY)('rebuild the turn summary', () => {
+  it(
+    'walks every turn card of two lines on every BTN vs BB flop',
+    async () => {
+      const pre = JSON.parse(readFileSync(resolve(process.cwd(), 'public/data/preflop/6max-100bb-nl.json'), 'utf8'))
+      const index = (await (await fetch(`${LIBRARY_BASE}/srp-btn-bb/index.json`)).json()) as PfIndex
+      const entry = pre.flops.find((x: { line: string }) => x.line === index.spot.line)
+      const weights: [number[], number[]] = [entry.ranges[index.spot.oop], entry.ranges[index.spot.ip]]
+      const out: TurnSummary = { generatedAt: new Date().toISOString().slice(0, 10), spot: index.spot.id, label: index.spot.label, oop: index.spot.oop, ip: index.spot.ip, flops: [] }
+      for (let i = 0; i < index.flops.length; i += 6) {
+        const batch = index.flops.slice(i, i + 6)
+        out.flops.push(
+          ...(await Promise.all(
+            batch.map(async (r) => {
+              const f = decodeFile(decompress(new Uint8Array(await (await fetch(`${LIBRARY_BASE}/srp-btn-bb/${r.file}`)).arrayBuffer())))
+              return summariseTurns(f, weights, { flop: r.flop, share: r.share })
+            }),
+          )),
+        )
+      }
+      writeFileSync(TURN_OUT, JSON.stringify(out) + '\n')
+    },
+    3_600_000,
+  )
 })
 
 describe.skipIf(!!process.env.UPDATE_PF_SUMMARY)('postflop summary file', () => {

@@ -88,8 +88,10 @@ function summarise(f: PfFile, st: PfState & { node: PfDecision }, weights: reado
     { w: number; freq: Float64Array }
   >
   let total = 0
+  const board = new Set(st.board)
   for (let h = 0; h < n; h++) {
     const cards = handCards(f, p, h)
+    if (board.has(cards[0]) || board.has(cards[1])) continue
     const w = weights[classOf(cards[0], cards[1])] * st.reach[p][h]
     if (w <= 0) continue
     const t = byType[handType(cards, st.board)]
@@ -148,5 +150,133 @@ export function summariseFlop(
     oop: summarise(f, root, weights[0]),
     ipVsCheck: summarise(f, afterCheck, weights[1]),
     oopVsBet: vsBet && vsBet.node.tag === 0 ? summarise(f, vsBet, weights[0]) : null,
+  }
+}
+
+// ---------- Turns (module 10) ----------
+
+export type TurnClass = 'pair' | 'flush' | 'straight' | 'over' | 'blank'
+export const TURN_CLASSES: TurnClass[] = ['over', 'flush', 'straight', 'pair', 'blank']
+export const TURN_CLASS_LABEL: Record<TurnClass, string> = {
+  over: 'Overcard to the flop',
+  flush: 'Third card of a suit (flush possible)',
+  straight: 'Makes a straight possible',
+  pair: 'Pairs the board',
+  blank: 'Low card that changes little',
+}
+
+const straightPossible = (ranks: number[]) => {
+  const set = new Set(ranks.flatMap((r) => (r === 12 ? [12, -1] : [r])))
+  for (let lo = -1; lo <= 8; lo++) {
+    let n = 0
+    for (let r = lo; r < lo + 5; r++) if (set.has(r)) n++
+    if (n >= 3) return true
+  }
+  return false
+}
+
+/** How a turn card changes a flop, in order of what matters most. */
+export function turnClass(flop: readonly number[], turn: number): TurnClass {
+  const rank = (c: number) => c >> 2
+  const suit = (c: number) => c & 3
+  const fr = flop.map(rank)
+  if (fr.includes(rank(turn))) return 'pair'
+  if (flop.filter((c) => suit(c) === suit(turn)).length === 2) return 'flush'
+  if (!straightPossible(fr) && straightPossible([...fr, rank(turn)])) return 'straight'
+  if (rank(turn) > Math.max(...fr)) return 'over'
+  return 'blank'
+}
+
+export interface TurnClassSummary {
+  /** Turn cards in this class. */
+  n: number
+  /** OOP bets first (a lead or probe). */
+  lead: number
+  /** IP bets when OOP checks. */
+  bet: number
+  /** Two pair or better, [OOP, IP], at the start of the turn. */
+  strong: [number, number]
+}
+
+export interface TurnLineSummary {
+  byClass: Partial<Record<TurnClass, TurnClassSummary>>
+  /** IP's hands when checked to on the turn, averaged over turn cards: share of range and how often each bets. */
+  ipByType: Record<HandType, { share: number; bet: number }>
+}
+
+export interface TurnFlopSummary {
+  flop: string
+  share: number
+  /** OOP checks, IP bets the smallest size, OOP calls. */
+  cbetCalled: TurnLineSummary
+  /** OOP checks, IP checks. */
+  checked: TurnLineSummary
+}
+
+export interface TurnSummary {
+  generatedAt: string
+  spot: string
+  label: string
+  oop: string
+  ip: string
+  flops: TurnFlopSummary[]
+}
+
+function turnLine(f: PfFile, st: PfState, weights: readonly [readonly number[], readonly number[]]): TurnLineSummary {
+  if (st.node.tag !== 1) throw new Error('expected a turn deal')
+  const acc: Partial<Record<TurnClass, { n: number; lead: number; bet: number; s0: number; s1: number }>> = {}
+  const types = Object.fromEntries(HAND_TYPES.map((t) => [t, { share: 0, bet: 0, w: 0 }])) as Record<HandType, { share: number; bet: number; w: number }>
+  let cards = 0
+  for (const card of st.node.cards) {
+    const t = advance(f, st, { card })
+    if (!t || t.node.tag !== 0) continue
+    const oop = summarise(f, t as PfState & { node: PfDecision }, weights[0])
+    const ci = t.node.actions.findIndex((a) => a.kind === 'check')
+    const after = advance(f, t, { action: ci })
+    if (!after || after.node.tag !== 0) continue
+    const ip = summarise(f, after as PfState & { node: PfDecision }, weights[1])
+    const cls = turnClass(f.flop, card)
+    const a = (acc[cls] ??= { n: 0, lead: 0, bet: 0, s0: 0, s1: 0 })
+    a.n++
+    a.lead += 1 - oop.freq[oop.actions.indexOf('check')]
+    const ipCheck = ip.actions.indexOf('check')
+    a.bet += 1 - ip.freq[ipCheck]
+    a.s0 += oop.byType.strong.share
+    a.s1 += ip.byType.strong.share
+    cards++
+    for (const ty of HAND_TYPES) {
+      const x = ip.byType[ty]
+      types[ty].share += x.share
+      types[ty].bet += x.share * (1 - x.freq[ipCheck])
+      types[ty].w += x.share
+    }
+  }
+  return {
+    byClass: Object.fromEntries(
+      Object.entries(acc).map(([k, a]) => [k, { n: a.n, lead: r3(a.lead / a.n), bet: r3(a.bet / a.n), strong: [r3(a.s0 / a.n), r3(a.s1 / a.n)] }]),
+    ),
+    ipByType: Object.fromEntries(
+      HAND_TYPES.map((ty) => [ty, { share: r3(types[ty].share / cards), bet: r3(types[ty].w ? types[ty].bet / types[ty].w : 0) }]),
+    ) as TurnLineSummary['ipByType'],
+  }
+}
+
+export function summariseTurns(f: PfFile, weights: readonly [readonly number[], readonly number[]], meta: { flop: string; share: number }): TurnFlopSummary {
+  const root = initialState(f)
+  if (root.node.tag !== 0) throw new Error('root is not a decision')
+  const check = root.node.actions.findIndex((a) => a.kind === 'check')
+  const afterCheck = advance(f, root, { action: check })!
+  if (afterCheck.node.tag !== 0) throw new Error('expected IP decision')
+  const ipCheck = afterCheck.node.actions.findIndex((a) => a.kind === 'check')
+  const bets = afterCheck.node.actions.map((a, i) => ({ a, i })).filter((x) => x.a.kind === 'bet')
+  const small = bets.sort((x, y) => x.a.amount - y.a.amount)[0]
+  const facing = advance(f, afterCheck, { action: small.i })!
+  if (facing.node.tag !== 0) throw new Error('expected OOP response')
+  const call = facing.node.actions.findIndex((a) => a.kind === 'call')
+  return {
+    flop: meta.flop,
+    share: meta.share,
+    cbetCalled: turnLine(f, advance(f, facing, { action: call })!, weights),
+    checked: turnLine(f, advance(f, afterCheck, { action: ipCheck })!, weights),
   }
 }

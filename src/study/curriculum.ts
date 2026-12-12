@@ -8,6 +8,7 @@ import * as m6 from './modules/m6'
 import * as m7 from './modules/m7'
 import * as m8 from './modules/m8'
 import * as m9 from './modules/m9'
+import * as m10 from './modules/m10'
 import type { StudyModule } from './types'
 
 export const MODULES: StudyModule[] = [
@@ -118,6 +119,8 @@ export const MODULES: StudyModule[] = [
     title: 'The turn',
     summary: 'Barrels, probes, delayed c-bets, and how each turn card shifts the ranges.',
     minutes: 30,
+    Lesson: m10.Lesson,
+    gate: m10.gate,
   },
   {
     id: 'm11',
