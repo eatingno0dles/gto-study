@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react'
 import { parseCards, cardStr } from '../poker/cards'
+import { rangeToString } from '../poker/range'
 import { Panel } from '../ui/lesson'
+import type { BuiltSpot } from './build'
+import { CHIPS } from './build'
 import { LIBRARY_BASE, PF_SPOTS, SOLVE_URL } from './load'
 import { checkSizes } from './river'
 
 // Requests for exact-flop solves with custom sizes. The site posts to the solve-request Worker
 // (engine/solve-request), which starts the "Custom flop solve" workflow; results land in R2 at
 // postflop/v1/custom/<id>/ and open in the postflop browser as the spot "custom/<id>".
-
+// Requests come from the library browser (a library spot's ranges) or the spot builder (any
+// ranges, pot and stack).
 
 interface Request {
   id: string
@@ -15,6 +19,8 @@ interface Request {
   flop: string
   sizes: string
   requestedAt: string
+  /** Builder requests: who plays, e.g. "BTN vs BB, your ranges". */
+  label?: string
 }
 interface Status {
   state: 'queued' | 'running' | 'done' | 'failed'
@@ -43,7 +49,8 @@ function write(key: string, value: unknown) {
 }
 
 const DEFAULTS = { flopBet: '33%, 75%', flopRaise: '3x', turnBet: '66%', turnRaise: '3x', riverBet: '75%', riverRaise: '3x' }
-const FIELDS: [keyof typeof DEFAULTS, string, boolean][] = [
+type SizeForm = typeof DEFAULTS
+const FIELDS: [keyof SizeForm, string, boolean][] = [
   ['flopBet', 'Flop bets', false],
   ['flopRaise', 'Flop raises', true],
   ['turnBet', 'Turn bets', false],
@@ -63,16 +70,11 @@ function normaliseFlop(text: string): string | null {
   }
 }
 
-export function CustomFlopPanel({ spot, flop, onOpen }: { spot: string; flop: string | null; onOpen: (id: string, flop: string) => void }) {
-  const [open, setOpen] = useState(false)
+/** The remembered requests and their status, polled every 30 s until each is done or failed. */
+function useRequests() {
   const [list, setList] = useState<Request[]>(() => read(LIST_KEY, []))
   const [statuses, setStatuses] = useState<Record<string, Status>>({})
-  const [form, setForm] = useState({ ...DEFAULTS, flop: flop ?? '', spot: PF_SPOTS.some((s) => s.id === spot) ? spot : PF_SPOTS[0].id })
-  const [passcode, setPasscode] = useState<string>(() => read(PASS_KEY, ''))
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
-  // Poll the status of requests that are not finished yet.
   useEffect(() => {
     if (!list.length) return
     let live = true
@@ -101,6 +103,100 @@ export function CustomFlopPanel({ spot, flop, onOpen }: { spot: string; flop: st
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list])
 
+  const add = (req: Request, state: Status['state']) => {
+    // Re-read storage, so a request made in another panel is not dropped.
+    const next = [req, ...read<Request[]>(LIST_KEY, []).filter((r) => r.id !== req.id)].slice(0, 20)
+    setList(next)
+    write(LIST_KEY, next)
+    setStatuses((s) => ({ ...s, [req.id]: { state } }))
+  }
+  return { list, statuses, add }
+}
+
+/** Posts a request to the Worker; returns its id and state, or throws with the Worker's message. */
+async function postSolve(body: Record<string, unknown>): Promise<{ id: string; state: Status['state'] }> {
+  const res = await fetch(`${SOLVE_URL.replace(/\/$/, '')}/solve`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const out = (await res.json().catch(() => ({}))) as { id?: string; state?: Status['state']; error?: string }
+  if (!res.ok || !out.id) throw new Error(out.error ?? `The request failed (${res.status}).`)
+  return { id: out.id, state: out.state ?? 'queued' }
+}
+
+function PasscodeField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="stack small" style={{ gap: 2 }}>
+      <span className="muted">Passcode</span>
+      <input className="field" type="password" style={{ width: 160 }} value={value} onChange={(e) => onChange(e.target.value)} />
+    </label>
+  )
+}
+
+const spotLabel = (r: Request) => r.label ?? PF_SPOTS.find((s) => s.id === r.spot)?.label ?? r.spot
+export const customFlopLink = (id: string, flop: string) => `#/solver?pf=custom/${id}&f=${flop}`
+
+function RequestTable({ list, statuses, onOpen }: { list: Request[]; statuses: Record<string, Status>; onOpen: (r: Request) => void }) {
+  if (!list.length) return null
+  return (
+    <div className="table-scroll">
+      <table className="data">
+        <thead>
+          <tr>
+            <th>Flop</th>
+            <th>Spot</th>
+            <th>Sizes (flop / turn / river)</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {list.map((r) => {
+            const st = statuses[r.id]
+            return (
+              <tr key={r.id}>
+                <td className="num">{r.flop}</td>
+                <td>{spotLabel(r)}</td>
+                <td className="small">{r.sizes}</td>
+                <td>
+                  {st?.state === 'done' ? (
+                    <button className="btn btn-sm" onClick={() => onOpen(r)}>
+                      Open
+                    </button>
+                  ) : st?.state === 'failed' ? (
+                    <span className="bad small">{st.message || 'Failed'}</span>
+                  ) : st?.state === 'running' ? (
+                    <span className="small">
+                      Solving…{' '}
+                      {st.runUrl && (
+                        <a href={st.runUrl} target="_blank" rel="noreferrer">
+                          progress
+                        </a>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="muted small">Queued</span>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+const NOT_SET_UP = 'Requests are not set up on this copy of the site yet (the solve-request Worker is not deployed).'
+
+export function CustomFlopPanel({ spot, flop, onOpen }: { spot: string; flop: string | null; onOpen: (id: string, flop: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const { list, statuses, add } = useRequests()
+  const [form, setForm] = useState({ ...DEFAULTS, flop: flop ?? '', spot: PF_SPOTS.some((s) => s.id === spot) ? spot : PF_SPOTS[0].id })
+  const [passcode, setPasscode] = useState<string>(() => read(PASS_KEY, ''))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
   const problems = [
     form.flop && !normaliseFlop(form.flop) ? 'The flop must be three different cards, like "Qh 8h 3c".' : null,
     ...FIELDS.map(([k, , raise]) => checkSizes(form[k], raise)),
@@ -112,38 +208,15 @@ export function CustomFlopPanel({ spot, flop, onOpen }: { spot: string; flop: st
     setBusy(true)
     setError(null)
     try {
-      const res = await fetch(`${SOLVE_URL.replace(/\/$/, '')}/solve`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          passcode,
-          spot: form.spot,
-          flop: f,
-          sizes: Object.fromEntries(FIELDS.map(([k]) => [k, form[k]])),
-        }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { id?: string; state?: Status['state']; error?: string }
-      if (!res.ok || !body.id) throw new Error(body.error ?? `The request failed (${res.status}).`)
+      const r = await postSolve({ passcode, spot: form.spot, flop: f, sizes: Object.fromEntries(FIELDS.map(([k]) => [k, form[k]])) })
       write(PASS_KEY, passcode)
-      const req: Request = {
-        id: body.id,
-        spot: form.spot,
-        flop: f,
-        sizes: FIELDS.map(([k]) => form[k]).join(' / '),
-        requestedAt: new Date().toISOString(),
-      }
-      const next = [req, ...list.filter((r) => r.id !== req.id)].slice(0, 20)
-      setList(next)
-      write(LIST_KEY, next)
-      setStatuses((s) => ({ ...s, [req.id]: { state: body.state ?? 'queued' } }))
+      add({ id: r.id, spot: form.spot, flop: f, sizes: FIELDS.map(([k]) => form[k]).join(' / '), requestedAt: new Date().toISOString() }, r.state)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
   }
-
-  const label = (id: string) => PF_SPOTS.find((s) => s.id === id)?.label ?? id
 
   return (
     <Panel title="Solve an exact flop with your own sizes" tag={<span className="tag">About 5–30 minutes</span>}>
@@ -152,13 +225,16 @@ export function CustomFlopPanel({ spot, flop, onOpen }: { spot: string; flop: st
           <button className="btn btn-sm" onClick={() => setOpen(true)}>
             {list.length ? `Request a solve · ${list.length} requested` : 'Request a solve'}
           </button>
-          <span className="muted small">Any flop, your bet sizes on every street, solved on a GitHub runner.</span>
+          <span className="muted small">
+            Any flop, your bet sizes on every street, solved on a GitHub runner. For your own ranges, pot or stacks, use{' '}
+            <a href="#/solver/build">Build a spot</a>.
+          </span>
         </div>
       ) : (
         <div className="stack">
           {!SOLVE_URL ? (
             <p className="muted small" style={{ margin: 0 }}>
-              Requests are not set up on this copy of the site yet (the solve-request Worker is not deployed).
+              {NOT_SET_UP}
             </p>
           ) : (
             <>
@@ -192,10 +268,7 @@ export function CustomFlopPanel({ spot, flop, onOpen }: { spot: string; flop: st
                 ))}
               </div>
               <div className="btn-row" style={{ alignItems: 'flex-end', gap: 10 }}>
-                <label className="stack small" style={{ gap: 2 }}>
-                  <span className="muted">Passcode</span>
-                  <input className="field" type="password" style={{ width: 160 }} value={passcode} onChange={(e) => setPasscode(e.target.value)} />
-                </label>
+                <PasscodeField value={passcode} onChange={setPasscode} />
                 <button className="btn btn-primary btn-sm" disabled={busy || problems.length > 0 || !form.flop || !passcode} onClick={submit}>
                   {busy ? 'Sending…' : 'Request the solve'}
                 </button>
@@ -204,52 +277,7 @@ export function CustomFlopPanel({ spot, flop, onOpen }: { spot: string; flop: st
               {error && <p className="bad small" style={{ margin: 0 }}>{error}</p>}
             </>
           )}
-          {list.length > 0 && (
-            <div className="table-scroll">
-              <table className="data">
-                <thead>
-                  <tr>
-                    <th>Flop</th>
-                    <th>Spot</th>
-                    <th>Sizes (flop / turn / river)</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.map((r) => {
-                    const st = statuses[r.id]
-                    return (
-                      <tr key={r.id}>
-                        <td className="num">{r.flop}</td>
-                        <td>{label(r.spot)}</td>
-                        <td className="small">{r.sizes}</td>
-                        <td>
-                          {st?.state === 'done' ? (
-                            <button className="btn btn-sm" onClick={() => onOpen(r.id, r.flop)}>
-                              Open
-                            </button>
-                          ) : st?.state === 'failed' ? (
-                            <span className="bad small">{st.message || 'Failed'}</span>
-                          ) : st?.state === 'running' ? (
-                            <span className="small">
-                              Solving…{' '}
-                              {st.runUrl && (
-                                <a href={st.runUrl} target="_blank" rel="noreferrer">
-                                  progress
-                                </a>
-                              )}
-                            </span>
-                          ) : (
-                            <span className="muted small">Queued</span>
-                          )}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <RequestTable list={list} statuses={statuses} onOpen={(r) => onOpen(r.id, r.flop)} />
           <div className="btn-row">
             <button className="btn btn-ghost btn-sm" onClick={() => setOpen(false)}>
               Hide
@@ -258,5 +286,83 @@ export function CustomFlopPanel({ spot, flop, onOpen }: { spot: string; flop: st
         </div>
       )}
     </Panel>
+  )
+}
+
+/** The request body for a built flop: the spot's own ranges (postflop-solver syntax), pot and stack. */
+export function builtFlopBody(spot: BuiltSpot) {
+  return {
+    spot: 'custom',
+    flop: spot.board.slice(0, 3).map(cardStr).join(''),
+    sizes: Object.fromEntries(FIELDS.map(([k]) => [k, spot.sizes[k]])),
+    custom: {
+      players: spot.players,
+      oop: rangeToString(Float32Array.from(spot.ranges[0])),
+      ip: rangeToString(Float32Array.from(spot.ranges[1])),
+      pot: Math.round(spot.potBb * CHIPS),
+      stack: Math.round(spot.stackBb * CHIPS),
+    },
+  }
+}
+
+/** The spot builder's flop path: send the whole spot to the queue, then list it with the other requests. */
+export function FlopRequest({ spot, disabled }: { spot: BuiltSpot; disabled: boolean }) {
+  const { list, statuses, add } = useRequests()
+  const [passcode, setPasscode] = useState<string>(() => read(PASS_KEY, ''))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!SOLVE_URL)
+    return (
+      <p className="muted small" style={{ margin: 0 }}>
+        {NOT_SET_UP} Add a turn card to solve the turn here instead.
+      </p>
+    )
+  const submit = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const body = builtFlopBody(spot)
+      const r = await postSolve({ passcode, ...body })
+      write(PASS_KEY, passcode)
+      add(
+        {
+          id: r.id,
+          spot: 'custom',
+          flop: body.flop,
+          sizes: FIELDS.map(([k]) => spot.sizes[k]).join(' / '),
+          requestedAt: new Date().toISOString(),
+          label: `${spot.players[0]} vs ${spot.players[1]}, your ranges, ${spot.potBb}bb pot, ${spot.stackBb}bb stacks`,
+        },
+        r.state,
+      )
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <p className="muted small" style={{ margin: 0 }}>
+        A flop is solved on a GitHub runner with your ranges, pot, stacks and sizes, to 0.3% of the pot, usually in 5–30
+        minutes (longer for wide ranges). One or two sizes per street is quick; three per street with wide ranges can run out of memory. Up to 20
+        solves a day are shared by everyone who has the passcode. You can leave this page: the request stays listed here and
+        in the postflop browser.
+      </p>
+      <div className="btn-row" style={{ alignItems: 'flex-end', gap: 10 }}>
+        <PasscodeField value={passcode} onChange={setPasscode} />
+        <button className="btn btn-primary" disabled={busy || disabled || !passcode} onClick={submit}>
+          {busy ? 'Sending…' : 'Request the flop solve'}
+        </button>
+      </div>
+      {error && <p className="bad small" style={{ margin: 0 }}>{error}</p>}
+      <RequestTable
+        list={list}
+        statuses={statuses}
+        onOpen={(r) => {
+          window.location.hash = customFlopLink(r.id, r.flop).slice(1)
+        }}
+      />
+    </div>
   )
 }

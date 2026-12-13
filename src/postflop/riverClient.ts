@@ -64,5 +64,8 @@ export function describeRiverError(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e)
   if (m === 'wasm-missing')
     return 'The river solver is not available in this copy of the site (its WebAssembly file is missing). Run `npm run wasm` before building.'
+  const big = /^too-big:(\d+)/.exec(m)
+  if (big)
+    return `This tree needs about ${(Number(big[1]) / 1e9).toFixed(1)} GB, more than a browser can solve (1.5 GB at most). Use fewer bet sizes, or narrower ranges.`
   return `The river could not be solved: ${m}`
 }

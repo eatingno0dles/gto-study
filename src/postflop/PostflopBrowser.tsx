@@ -104,6 +104,11 @@ export function PostflopBrowser() {
   useEffect(() => {
     if (index.state !== 'ready') return
     const s = index.data.spot
+    // A built spot carries its own ranges.
+    if (s.weights) {
+      setWeights(s.weights)
+      return
+    }
     let live = true
     loadSolution(s.preflop).then(
       (sol) => {
@@ -364,7 +369,6 @@ function FlopView({
   const [retry, setRetry] = useState(0)
   const spot = index.spot
   const players: [string, string] = [spot.oop, spot.ip]
-  const [bottom, setBottom] = useState(spot.oop)
   // A player whose range is shown instead of the strategy at this point.
   const [viewing, setViewing] = useState<0 | 1 | null>(null)
   // A turn re-solved in the browser with the user's own sizes, spliced into the tree.
@@ -435,64 +439,21 @@ function FlopView({
 
   return (
     <div className="stack" style={{ gap: 12 }} data-testid="pf-view">
-      <PostflopTable
+      <TreeHeader
+        f={f}
         st={st}
         players={players}
-        bottom={bottom}
+        weights={weights}
         viewing={viewing}
-        onSeat={(p) => setViewing(st.node.tag === 0 && st.node.player === p ? null : viewing === p ? null : p)}
+        onViewing={setViewing}
+        onStep={setSt}
+        go={go}
+        info={
+          inCustom
+            ? `Turn solved in your browser with your sizes: ${custom!.info.exploitabilityPctPot.toFixed(2)}% of the pot after ${custom!.info.iterations} iterations, ${(custom!.info.ms / 1000).toFixed(1)} s`
+            : `Solved to ${record.exploitabilityPctPot.toFixed(2)}% of the pot in ${record.iterations} iterations`
+        }
       />
-      <TableActions f={f} st={st} players={players} weights={weights} onStep={setSt} />
-      <div className="btn-row small muted" style={{ justifyContent: 'center' }}>
-        <span>Tap a seat to see that player’s range. Seat at the bottom:</span>
-        <select className="field" style={{ width: 80 }} value={bottom} onChange={(e) => setBottom(e.target.value)} aria-label="Seat at the bottom">
-          {players.map((p) => (
-            <option key={p}>{p}</option>
-          ))}
-        </select>
-      </div>
-      <div className="pf-board">
-        <div className="small">
-          <div>
-            Pot <b>{fmtChips(st.pot + st.invested[0] + st.invested[1])}</b>
-            {st.invested[0] + st.invested[1] > 0 ? (
-              <span className="muted"> ({fmtChips(st.pot)} at the start of the {st.street})</span>
-            ) : null}
-          </div>
-          <div className="muted">
-            Behind: {players[0]} {fmtChips(st.stacks[0])} · {players[1]} {fmtChips(st.stacks[1])}
-          </div>
-          <div className="faint">
-            {st.street === 'river' && st.river
-              ? `River solved in your browser: ${st.river.exploitabilityPctPot.toFixed(2)}% of the pot after ${st.river.iterations} iterations, ${Math.round(st.river.ms)} ms`
-              : inCustom
-                ? `Turn solved in your browser with your sizes: ${custom!.info.exploitabilityPctPot.toFixed(2)}% of the pot after ${custom!.info.iterations} iterations, ${(custom!.info.ms / 1000).toFixed(1)} s`
-                : `Solved to ${record.exploitabilityPctPot.toFixed(2)}% of the pot in ${record.iterations} iterations`}
-          </div>
-        </div>
-      </div>
-
-      <div className="line-bar" aria-label="Action so far">
-        <button className={`line-step${st.steps.length === 0 ? ' current' : ''}`} onClick={() => go(0)}>
-          Flop
-        </button>
-        {st.steps.map((s, i) =>
-          s.kind === 'card' ? (
-            <button key={i} className={`line-step${i === st.steps.length - 1 ? ' current' : ''}`} onClick={() => go(i + 1)}>
-              <b>{st.steps.slice(0, i).some((x) => x.kind === 'card') ? 'River' : 'Turn'}</b> {RANKS[s.card >> 2]}
-              {SUIT_SYMBOLS[s.card & 3]}
-            </button>
-          ) : (
-            <button
-              key={i}
-              className={`line-step${s.action.kind === 'fold' ? ' fold' : ''}${i === st.steps.length - 1 ? ' current' : ''}`}
-              onClick={() => go(i + 1)}
-            >
-              <b>{players[s.player]}</b> {s.label}
-            </button>
-          ),
-        )}
-      </div>
 
       {inCustom && (
         <p className="small" style={{ margin: 0 }}>
@@ -554,6 +515,107 @@ function FlopView({
   )
 }
 
+/**
+ * The table, the actor's buttons, pot and stacks, and the line of play so far. Shared by the
+ * library browser and the spot builder. Steps before `minSteps` (a custom spot's preset turn and
+ * river cards) are not shown and cannot be stepped back past.
+ */
+export function TreeHeader({
+  f,
+  st,
+  players,
+  weights,
+  viewing,
+  onViewing,
+  onStep,
+  go,
+  info,
+  minSteps = 0,
+}: {
+  f: PfFile
+  st: PfState
+  players: [string, string]
+  weights: [number[], number[]]
+  viewing: 0 | 1 | null
+  onViewing: (p: 0 | 1 | null) => void
+  onStep: (s: PfState) => void
+  go: (n: number) => void
+  /** How the current tree was solved (river solves describe themselves). */
+  info: string
+  minSteps?: number
+}) {
+  const [bottom, setBottom] = useState(players[0])
+  const streetName = (i: number) => (st.steps.slice(0, i).some((x) => x.kind === 'card') ? 'River' : 'Turn')
+  const startName = minSteps === 0 ? 'Flop' : streetName(minSteps - 1)
+  return (
+    <>
+      <PostflopTable
+        st={st}
+        players={players}
+        bottom={bottom}
+        viewing={viewing}
+        onSeat={(p) => onViewing(st.node.tag === 0 && st.node.player === p ? null : viewing === p ? null : p)}
+      />
+      <TableActions f={f} st={st} players={players} weights={weights} onStep={onStep} />
+      <div className="btn-row small muted" style={{ justifyContent: 'center' }}>
+        <span>Tap a seat to see that player’s range. Seat at the bottom:</span>
+        <select className="field" style={{ width: 80 }} value={bottom} onChange={(e) => setBottom(e.target.value)} aria-label="Seat at the bottom">
+          {players.map((p) => (
+            <option key={p}>{p}</option>
+          ))}
+        </select>
+      </div>
+      <div className="pf-board">
+        <div className="small">
+          <div>
+            Pot <b>{fmtChips(st.pot + st.invested[0] + st.invested[1])}</b>
+            {st.invested[0] + st.invested[1] > 0 ? (
+              <span className="muted"> ({fmtChips(st.pot)} at the start of the {st.street})</span>
+            ) : null}
+          </div>
+          <div className="muted">
+            Behind: {players[0]} {fmtChips(st.stacks[0])} · {players[1]} {fmtChips(st.stacks[1])}
+          </div>
+          <div className="faint">
+            {st.street === 'river' && st.river
+              ? `River solved in your browser: ${st.river.exploitabilityPctPot.toFixed(2)}% of the pot after ${st.river.iterations} iterations, ${Math.round(st.river.ms)} ms`
+              : info}
+          </div>
+        </div>
+      </div>
+
+      <div className="line-bar" aria-label="Action so far">
+        <button className={`line-step${st.steps.length === minSteps ? ' current' : ''}`} onClick={() => go(minSteps)}>
+          {startName}
+          {minSteps > 0 && st.steps[minSteps - 1]?.kind === 'card' ? (
+            <>
+              {' '}
+              {RANKS[(st.steps[minSteps - 1] as { card: number }).card >> 2]}
+              {SUIT_SYMBOLS[(st.steps[minSteps - 1] as { card: number }).card & 3]}
+            </>
+          ) : null}
+        </button>
+        {st.steps.map((s, i) =>
+          i < minSteps ? null : s.kind === 'card' ? (
+            <button key={i} className={`line-step${i === st.steps.length - 1 ? ' current' : ''}`} onClick={() => go(i + 1)}>
+              <b>{streetName(i)}</b> {RANKS[s.card >> 2]}
+              {SUIT_SYMBOLS[s.card & 3]}
+            </button>
+          ) : (
+            <button
+              key={i}
+              className={`line-step${s.action.kind === 'fold' ? ' fold' : ''}${i === st.steps.length - 1 ? ' current' : ''}`}
+              onClick={() => go(i + 1)}
+            >
+              <b>{players[s.player]}</b> {s.label}
+            </button>
+          ),
+        )}
+      </div>
+    </>
+  )
+}
+
 /** The actor's options as buttons under the table, with how often the range takes each. */
 function TableActions({
   f,
@@ -595,7 +657,7 @@ function TableActions({
 }
 
 /** One player's range at this point, by hand class. */
-function PfRangeView({
+export function PfRangeView({
   f,
   st,
   p,
@@ -647,7 +709,7 @@ function PfRangeView({
   )
 }
 
-function NodeView({
+export function NodeView({
   f,
   st,
   players,
@@ -1006,7 +1068,7 @@ function RiverPicker({
       <p className="muted small" style={{ marginTop: 0 }}>
         {allIn
           ? 'Both players are all-in, so the river is simply dealt.'
-          : `The library stores the flop and turn. Pick a river and it is solved here, from both players’ ranges at this point, to ${settings.targetPctPot}% of the pot (river bets ${settings.bet}, raises ${settings.raise}). It usually takes well under a second.`}
+          : `Pick a river and it is solved here, from both players’ ranges at this point, to ${settings.targetPctPot}% of the pot (river bets ${settings.bet}, raises ${settings.raise}). It usually takes well under a second.`}
       </p>
       {thin >= 0 && !allIn && (
         <p className="small warn" style={{ marginTop: 0 }}>
@@ -1143,8 +1205,16 @@ function LibraryInfo({ index }: { index: PfIndex }) {
       <summary>About these solutions</summary>
       <ul>
         <li>
-          Ranges: {index.spot.ip} and {index.spot.oop} reach the flop with the ranges from this site’s GTOpen preflop
-          solution ({index.spot.preflop}, line {index.spot.line}), {fmtChips(s.pot)} pot and {fmtChips(s.stack)} stacks.
+          {index.spot.weights ? (
+            <>
+              Ranges: your own, from Build a spot, with a {fmtChips(s.pot)} pot and {fmtChips(s.stack)} stacks.
+            </>
+          ) : (
+            <>
+              Ranges: {index.spot.ip} and {index.spot.oop} reach the flop with the ranges from this site’s GTOpen preflop
+              solution ({index.spot.preflop}, line {index.spot.line}), {fmtChips(s.pot)} pot and {fmtChips(s.stack)} stacks.
+            </>
+          )}
         </li>
         <li>
           Betting tree ({s.tree}): {sizes('flop')}; {sizes('turn')}; {sizes('river')}. Real games allow more sizes, so

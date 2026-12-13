@@ -12,7 +12,7 @@ on:
         description: Request id (16 hex characters)
         required: true
       spot:
-        description: Spot id from engine/postflop/spots.json
+        description: Spot id from engine/postflop/spots.json, or "custom" (ranges, pot and stack in R2 at postflop/v1/custom/<id>/request.json)
         default: srp-btn-bb
       flop:
         description: Exact flop, e.g. Qh8h3c
@@ -52,7 +52,7 @@ jobs:
           printf '%s' "$FLOP" | grep -Eq '^([2-9TJQKA][cdhs]){3}$' || { echo "bad flop"; exit 1; }
           printf '%s' "$SIZES" | grep -Eq '^[0-9a-eA-E%x., ]+(/[0-9a-eA-E%x., ]+){5}$' || { echo "bad sizes"; exit 1; }
           [ "${#SIZES}" -le 120 ] || { echo "sizes too long"; exit 1; }
-          python3 -c 'import json,os,sys; ids=[s["id"] for s in json.load(open("engine/postflop/spots.json"))["spots"]]; sys.exit(0 if os.environ["SPOT"] in ids else "unknown spot")'
+          python3 -c 'import json,os,sys; ids=[s["id"] for s in json.load(open("engine/postflop/spots.json"))["spots"]]+["custom"]; sys.exit(0 if os.environ["SPOT"] in ids else "unknown spot")'
           python3 -c 'import os,sys; f=os.environ["FLOP"]; c=[f[i:i+2] for i in (0,2,4)]; sys.exit(0 if len(set(c))==3 else "repeated card")'
       - name: Status helper
         run: |
@@ -84,7 +84,15 @@ jobs:
       - run: cargo build --release
         working-directory: engine
       - name: Spot file from the preflop solution
+        if: inputs.spot != 'custom'
         run: python3 engine/postflop/plan.py spot --spot "$SPOT" --out "engine/out/spot/$SPOT.spot"
+      - name: Spot file from the request (a built spot)
+        if: inputs.spot == 'custom'
+        run: |
+          set -euo pipefail
+          acct=$(printf '%s' "$R2_ACCOUNT_ID" | tr -d '[:space:]')
+          aws s3 cp "s3://$R2_BUCKET/postflop/v1/custom/$ID/request.json" request.json --endpoint-url "https://$acct.r2.cloudflarestorage.com"
+          python3 engine/postflop/plan.py request --request request.json --id "$ID" --out "engine/out/spot/$SPOT.spot"
       - name: Solve
         working-directory: engine
         run: |

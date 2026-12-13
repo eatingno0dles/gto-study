@@ -1,5 +1,6 @@
 import { PreflopBrowser } from '../preflop/PreflopBrowser'
 import { PostflopBrowser } from '../postflop/PostflopBrowser'
+import { Link } from '../lib/router'
 
 export function Solver() {
   return (
@@ -22,6 +23,17 @@ export function Solver() {
         <span style={{ color: 'var(--act-fold)' }}>blue folds</span>.
       </p>
       <PostflopBrowser />
+
+      <h2 style={{ margin: '32px 0 6px' }}>Your own spots</h2>
+      <p className="muted" style={{ maxWidth: 720, marginTop: 0 }}>
+        Set both ranges, the pot, the stacks, the board and every bet size yourself. Turns and rivers are solved in your
+        browser; flops go to the solve queue.
+      </p>
+      <p>
+        <Link to="/solver/build" className="btn btn-primary">
+          Build a spot →
+        </Link>
+      </p>
     </div>
   )
 }

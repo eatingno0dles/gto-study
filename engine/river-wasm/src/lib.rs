@@ -215,6 +215,8 @@ pub struct RiverSolver {
 const TAG_DECISION: u8 = 0;
 const TAG_RIVER_DEAL: u8 = 2;
 const TAG_TERMINAL: u8 = 3;
+/// Largest tree the browser solver will allocate (1.5 GB).
+const MAX_TREE_BYTES: u64 = 1_500_000_000;
 
 fn action_code(a: &Action) -> (u8, u32) {
     match *a {
@@ -311,6 +313,13 @@ impl RiverSolver {
             return Err(JsError::new("a player has no hands left on this board"));
         }
         // Turn subgames are ~50x larger than a river: 16-bit storage halves their memory.
+        // WebAssembly has at most 4 GB and browsers often give less, so refuse very large trees
+        // with a message the site can show, rather than crashing the worker.
+        let (mem32, mem16) = game.memory_usage();
+        let need = if board.len() == 4 { mem16 } else { mem32 };
+        if need > MAX_TREE_BYTES {
+            return Err(JsError::new(&format!("too-big:{need}")));
+        }
         game.allocate_memory(board.len() == 4);
         let exploitability = compute_exploitability(&game);
         Ok(RiverSolver {

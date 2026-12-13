@@ -1,5 +1,6 @@
 // Cloudflare Worker: takes a flop-solve request from the site and starts the "Custom flop solve"
-// GitHub workflow. Requests need the shared passcode. The same request (spot, flop, sizes) always
+// GitHub workflow. A request names a library spot (its preflop ranges) or "custom" with its own
+// ranges, pot and stack, which are stored next to the result as request.json for the workflow. Requests need the shared passcode. The same request (spot, flop, sizes) always
 // gets the same id, so asking twice reuses the first solve.
 //
 // Bindings (wrangler.toml): BUCKET (the R2 bucket). Secrets: GH_TOKEN (fine-grained token with
@@ -7,6 +8,9 @@
 
 const SIZE_LIST = /^\s*(\d+(\.\d+)?(%|x|c)|a|e)(\s*,\s*(\d+(\.\d+)?(%|x|c)|a|e)){0,2}\s*$/i
 const FLOP = /^([2-9TJQKA][cdhs]){3}$/
+const NAME = /^[A-Z0-9+]{1,6}$/
+// postflop-solver range syntax as the site writes it: "AA,AKs:0.52,AKo".
+const RANGE = /^[2-9TJQKA]{2}[so]?(:(0(\.\d{1,4})?|1(\.0{1,4})?))?(,[2-9TJQKA]{2}[so]?(:(0(\.\d{1,4})?|1(\.0{1,4})?))?)*$/
 const SPOTS = ['srp-btn-bb', 'srp-co-bb', 'srp-sb-bb', '3bp-bb-btn', 'srp-hj-bb', 'srp-utg-bb', '3bp-bb-sb', '3bp-sb-btn', '3bp-btn-co']
 
 const json = (body, status, cors) =>
@@ -48,13 +52,27 @@ export default {
     const { spot, flop } = body
     const s = body.sizes ?? {}
     const lists = [s.flopBet, s.flopRaise, s.turnBet, s.turnRaise, s.riverBet, s.riverRaise]
-    if (!SPOTS.includes(spot)) return json({ error: 'Unknown spot.' }, 400, cors)
+    if (!SPOTS.includes(spot) && spot !== 'custom') return json({ error: 'Unknown spot.' }, 400, cors)
+    // A built spot ("custom") brings its own ranges, pot and stack (chips, 1bb = 10).
+    let custom = null
+    if (spot === 'custom') {
+      const c = body.custom ?? {}
+      const names = Array.isArray(c.players) ? c.players : []
+      if (names.length !== 2 || !names.every((n) => typeof n === 'string' && NAME.test(n)))
+        return json({ error: 'Each player needs a short name, like BB or BTN.' }, 400, cors)
+      if (![c.oop, c.ip].every((r) => typeof r === 'string' && r.length > 0 && r.length <= 3000 && RANGE.test(r)))
+        return json({ error: 'A range could not be read.' }, 400, cors)
+      if (!Number.isInteger(c.pot) || c.pot < 1 || c.pot > 10000 || !Number.isInteger(c.stack) || c.stack < 1 || c.stack > 5000)
+        return json({ error: 'The pot must be up to 1000bb and the stack up to 500bb.' }, 400, cors)
+      custom = { players: names, oop: c.oop, ip: c.ip, pot: c.pot, stack: c.stack }
+    }
     if (typeof flop !== 'string' || !FLOP.test(flop) || new Set([flop.slice(0, 2), flop.slice(2, 4), flop.slice(4)]).size !== 3)
       return json({ error: 'The flop must be three different cards, like Qh8h3c.' }, 400, cors)
     if (lists.some((l) => typeof l !== 'string' || !SIZE_LIST.test(l)))
       return json({ error: 'Each size list needs one to three sizes, like "33%, 75%" or "3x".' }, 400, cors)
     const sizes = lists.map((l) => l.split(',').map((x) => x.trim().toLowerCase()).join(', ')).join('/')
-    const id = (await sha256Hex(`${spot}|${flop}|${sizes}`)).slice(0, 16)
+    const key = custom ? `custom|${flop}|${sizes}|${custom.players.join(',')}|${custom.oop}|${custom.ip}|${custom.pot}|${custom.stack}` : `${spot}|${flop}|${sizes}`
+    const id = (await sha256Hex(key)).slice(0, 16)
     const statusKey = `postflop/v1/custom/${id}/status.json`
 
     const existing = await env.BUCKET.get(statusKey)
@@ -69,6 +87,12 @@ export default {
     const countObj = await env.BUCKET.get(countKey)
     const count = countObj ? (await countObj.json()).count : 0
     if (count >= Number(env.DAILY_LIMIT ?? 20)) return json({ error: 'The daily limit of solves is used up. Try again tomorrow.' }, 429, cors)
+
+    // The workflow reads a built spot's ranges from here (too long for a workflow input).
+    if (custom)
+      await env.BUCKET.put(`postflop/v1/custom/${id}/request.json`, JSON.stringify(custom), {
+        httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' },
+      })
 
     const r = await fetch(`https://api.github.com/repos/${env.REPO}/actions/workflows/${env.WORKFLOW}/dispatches`, {
       method: 'POST',

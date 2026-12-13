@@ -199,7 +199,8 @@ export function rangeToString(range: Range): string {
   const parts: string[] = []
   for (const h of HAND_CLASSES) {
     const w = range[h.index]
-    if (w <= 0) continue
+    // Weights that would print as 0 are left out.
+    if (w < 0.005) continue
     parts.push(w >= 0.999 ? h.name : `${h.name}:${Number(w.toFixed(2))}`)
   }
   return parts.join(',')

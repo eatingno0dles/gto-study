@@ -15,6 +15,8 @@ export interface PfSpot {
   potBb: number
   stackBb: number
   reach: number
+  /** Built spots (custom/<id> from the spot builder): 169 class weights per player, [OOP, IP]. */
+  weights?: [number[], number[]]
 }
 
 export interface PfFlopRecord {

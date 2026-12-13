@@ -280,6 +280,32 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
   note(finished && (await page.getByText(/Showdown|folds/).first().isVisible()), `postflop full hand: played to the end (${decisions} decisions)`)
 }
 
+// Spot builder: a narrow BTN range on a turn, solved in the browser, then a river.
+{
+  await page.goto(`${BASE}#/`)
+  await page.goto(`${BASE}#/solver/build`)
+  const solveBtn = page.getByRole('button', { name: /Solve the turn/ })
+  const ready = await solveBtn.waitFor({ timeout: 20000 }).then(() => true, () => false)
+  if (!ready) note(false, 'spot builder: the starting ranges did not load')
+  else {
+    await page.getByRole('button', { name: 'BTN', exact: true }).click()
+    await page.getByLabel('BTN range as text').fill('88+, ATs+, KQs, AJo+')
+    await page.getByRole('button', { name: 'Apply text' }).click()
+    const t0 = Date.now()
+    await solveBtn.click()
+    const view = page.getByTestId('built-view')
+    const solved = await view.waitFor({ timeout: 120000 }).then(() => true, (e) => (note(false, `spot builder: ${e.message}`), false))
+    if (solved) {
+      note((await view.locator('.scell').count()) === 169, `spot builder: a turn is solved in the browser (${Date.now() - t0} ms)`)
+      for (let i = 0; i < 2; i++) await page.locator('.table-actions button', { hasText: /check/i }).first().click()
+      await page.getByRole('button', { name: '3c', exact: true }).click()
+      const river = await view.getByText('to act on the river').waitFor({ timeout: 30000 }).then(() => true, () => false)
+      note(river, 'spot builder: a river after the built turn is solved')
+      note(page.url().includes('#/solver/build?') && page.url().includes('r1='), 'spot builder: the spot is kept in the URL')
+    }
+  }
+}
+
 // Phone width: nothing should force sideways scrolling.
 const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, colorScheme: 'light' })
 const p2 = await phone.newPage()
