@@ -319,7 +319,7 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
   else {
     note(steps >= 3, `work it out: ${steps} steps estimated and checked`)
     await page.locator('.act-btn:not([disabled])').first().click()
-    note(await page.getByText('Solver’s EV').isVisible(), 'work it out: the decision shows every action’s EV')
+    note(await page.getByRole('columnheader', { name: 'Solver’s EV' }).isVisible(), 'work it out: the decision shows every action’s EV')
   }
 }
 
