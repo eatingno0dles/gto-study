@@ -293,6 +293,36 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
   note(finished && (await page.getByText(/Showdown|folds/).first().isVisible()), `postflop full hand: played to the end (${decisions} decisions)`)
 }
 
+// Postflop trainer, Work it out: estimate every step of one river spot, then decide.
+{
+  await page.goto(`${BASE}#/`)
+  await page.goto(`${BASE}#/practice`)
+  const setup = page.locator('.panel', { hasText: 'Set up a postflop drill' })
+  await setup.getByRole('button', { name: 'Work it out' }).click()
+  await setup.getByRole('button', { name: 'Start' }).click()
+  let steps = 0
+  let state = ''
+  for (let guard = 0; guard < 12; guard++) {
+    state = await Promise.race([
+      page.locator('.step.current input').waitFor({ timeout: 90000 }).then(() => 'input'),
+      page.getByRole('button', { name: /Next step|Make your decision/ }).waitFor({ timeout: 90000 }).then(() => 'next'),
+      page.locator('.act-btn:not([disabled])').first().waitFor({ timeout: 90000 }).then(() => 'decide'),
+    ]).catch(() => 'timeout')
+    if (state === 'input') {
+      await page.locator('.step.current input').fill('30')
+      await page.locator('.step.current button[type=submit]').click()
+      steps++
+    } else if (state === 'next') await page.getByRole('button', { name: /Next step|Make your decision/ }).click()
+    else break
+  }
+  if (state !== 'decide') note(false, `work it out: ${state}`)
+  else {
+    note(steps >= 3, `work it out: ${steps} steps estimated and checked`)
+    await page.locator('.act-btn:not([disabled])').first().click()
+    note(await page.getByText('Solver’s EV').isVisible(), 'work it out: the decision shows every action’s EV')
+  }
+}
+
 // Spot builder: a narrow BTN range on a turn, solved in the browser, then a river.
 {
   await page.goto(`${BASE}#/`)

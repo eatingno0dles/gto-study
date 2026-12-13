@@ -1,6 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { SUIT_SYMBOLS, rankOf, suitOf, RANKS } from '../poker/cards'
-import { loadSolution } from '../preflop/data'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { StrategyGrid } from '../preflop/StrategyGrid'
 import { GRADE_INFO, isMiss, spotWeight, type SpotRecord } from '../preflop/trainer'
 import { Stat } from '../ui/controls'
@@ -9,6 +7,8 @@ import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile } from
 import { actionLabel, advance, classOf, fmtChips, gridView, initialState, lineTokens, pfColours, pfOrder, type PfState } from './game'
 import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
+import { StepDrill } from './StepDrill'
+import { Story, cardText, holeOf, pct, rangesFor } from './trainerParts'
 import { comboIndex, decodeRiverTree, riverInputs, riverSettings } from './river'
 import { describeRiverError, solveRiver } from './riverClient'
 import {
@@ -33,7 +33,7 @@ import {
 
 type Seat = 'oop' | 'ip'
 interface Setup {
-  mode: 'single' | 'full'
+  mode: 'single' | 'full' | 'steps'
   spots: string[]
   seats: Seat[]
   streets: TrainStreet[]
@@ -50,7 +50,6 @@ type Records = Record<string, SpotRecord>
 
 const KEY = 'gto-study/postflop-trainer/v1'
 const RECENT = 20
-const PREFLOP = '6max-100bb-nl'
 
 function loadRecords(): Records {
   try {
@@ -68,21 +67,6 @@ function saveRecords(r: Records) {
 }
 
 const recordKey = (spot: string, hero: 0 | 1, street: string) => `${spot}|${hero}|${street}`
-const cardText = (c: number) => RANKS[rankOf(c)] + SUIT_SYMBOLS[suitOf(c)]
-/** Hole cards, higher card first. */
-const holeOf = (f: PfFile, p: 0 | 1, h: number) => [...handCards(f, p, h)].sort((a, b) => b - a)
-/** "Bet 1.8bb (33%)" → "bets 1.8bb (33%)", "All-in 97bb" → "goes all-in for 97bb". */
-const thirdPerson = (label: string) =>
-  label.startsWith('All-in') ? `goes all-in for ${label.slice(7)}` : label.replace(/^(\w+)/, (w) => `${w.toLowerCase()}s`)
-const pct = (x: number) => `${Math.round(x * 100)}%`
-
-async function rangesFor(index: PfIndex): Promise<[number[], number[]]> {
-  const sol = await loadSolution(index.spot.preflop || PREFLOP)
-  const entry = sol.flops?.find((x) => x.line === index.spot.line)
-  if (!entry) throw new Error('The preflop ranges for this spot are missing.')
-  return [entry.ranges[index.spot.oop], entry.ranges[index.spot.ip]]
-}
-
 async function prepare(q: PfQuestion): Promise<Prepared> {
   const index = await loadIndex(q.spot)
   const rec = index.flops.find((x) => x.flop === q.flop)
@@ -198,7 +182,7 @@ export function PostflopTrainer() {
   }, [started, cur, answer, loading, answerWith, next])
 
   const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
-  const ready = setup.spots.length > 0 && setup.seats.length > 0 && (setup.mode === 'full' || setup.streets.length > 0)
+  const ready = setup.spots.length > 0 && setup.seats.length > 0 && (setup.mode !== 'single' || setup.streets.length > 0)
 
   if (!started) {
     return (
@@ -209,6 +193,7 @@ export function PostflopTrainer() {
             items={[
               ['single', 'Single decisions'],
               ['full', 'Play full hands'],
+              ['steps', 'Work it out'],
             ]}
             on={[setup.mode]}
             onToggle={(v) => setSetup({ ...setup, mode: v as Setup['mode'] })}
@@ -257,13 +242,17 @@ export function PostflopTrainer() {
           <p className="muted small" style={{ margin: 0 }}>
             {setup.mode === 'single'
               ? 'Both players are dealt a real hand from their preflop ranges, and the hand is played out with the solved strategies until it is your turn on the chosen street.'
-              : 'Both players are dealt a real hand. You make every decision for your seat; your opponent plays the solved strategy for its exact cards, and the hand runs from the flop to a fold or a showdown. Rivers are solved in your browser when they come.'}{' '}
+              : setup.mode === 'full'
+                ? 'Both players are dealt a real hand. You make every decision for your seat; your opponent plays the solved strategy for its exact cards, and the hand runs from the flop to a fold or a showdown. Rivers are solved in your browser when they come.'
+                : 'A river decision taken apart. Before you decide, you estimate the numbers behind it: how much of their range beats you, the price or how often they fold, your equity when called, and the EV. Each estimate is checked against the exact value with the working shown, then you decide. River spots, because there every number is exact.'}{' '}
             Each new flop is a 1–3 MB download.
           </p>
         </div>
       </Panel>
     )
   }
+
+  if (setup.mode === 'steps') return <StepDrill spots={setup.spots} seats={setup.seats} onExit={() => setStarted(false)} />
 
   if (setup.mode === 'full')
     return (
@@ -389,27 +378,6 @@ function Question({
       </div>
       {answer && <Feedback p={p} labels={labels} answer={answer} loading={loading} onNext={onNext} villainCards={villainCards} full={full} />}
     </Panel>
-  )
-}
-
-/** The hand so far, street by street: "Flop K♠ 4♥ 2♦: BB checks, you bet 1.8bb (33%)." */
-function Story({ st, players, hero, heroCards, children }: { st: PfState; players: [string, string]; hero: 0 | 1; heroCards: number[]; children?: ReactNode }) {
-  const story: { street: string; cards: number[]; acts: string[] }[] = [{ street: 'Flop', cards: st.board.slice(0, 3), acts: [] }]
-  for (const s of st.steps) {
-    if (s.kind === 'card') story.push({ street: story.length === 1 ? 'Turn' : 'River', cards: [s.card], acts: [] })
-    else story[story.length - 1].acts.push(s.player === hero ? `you ${s.label.toLowerCase()}` : `${players[s.player]} ${thirdPerson(s.label)}`)
-  }
-  return (
-    <p className="trainer-story">
-      You hold <strong>{heroCards.map(cardText).join(' ')}</strong> in the {players[hero]}.{' '}
-      {story.map((s, i) => (
-        <span key={i}>
-          {s.street} {s.cards.map(cardText).join(' ')}
-          {s.acts.length ? `: ${s.acts.join(', ')}` : ''}.{' '}
-        </span>
-      ))}
-      {children}
-    </p>
   )
 }
 

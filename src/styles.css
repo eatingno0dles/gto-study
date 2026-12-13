@@ -1622,3 +1622,61 @@ a.pillar:hover {
   font-size: 12px;
   white-space: nowrap;
 }
+
+/* ---------- Postflop trainer: Work it out ---------- */
+.steps {
+  list-style: none;
+  counter-reset: step;
+  margin: 14px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.step {
+  counter-increment: step;
+  position: relative;
+  padding: 10px 14px 12px 44px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.step::before {
+  content: counter(step);
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--surface-2);
+}
+.step.current {
+  border-color: color-mix(in srgb, var(--info) 60%, var(--border));
+}
+.step-q {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+.step-result ul {
+  margin: 6px 0 10px;
+  padding-left: 18px;
+}
+.step-result li + li {
+  margin-top: 3px;
+}
+.step-result.tone-good > div > strong {
+  color: var(--good);
+}
+.step-result.tone-warn > div > strong {
+  color: var(--warn);
+}
+.step-result.tone-bad > div > strong {
+  color: var(--bad);
+}
+tr.sel td {
+  font-weight: 700;
+}
