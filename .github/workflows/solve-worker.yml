@@ -37,8 +37,10 @@ jobs:
       - name: Deploy
         run: |
           export CLOUDFLARE_ACCOUNT_ID=$(printf '%s' "$ACCOUNT" | tr -d '[:space:]')
+          set -o pipefail
           npx --yes wrangler@4.162.0 deploy 2>&1 | tee deploy.log
           url=$(grep -Eo 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          [ -n "$url" ] || { echo "No workers.dev URL. Register a workers.dev subdomain in the Cloudflare dashboard (Workers & Pages) and run this again." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
           echo "Worker URL: $url" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Secrets
         run: |
