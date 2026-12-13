@@ -29,6 +29,19 @@ export const bluffShare = (pot: number, bet: number): number => bet / (pot + 2 *
 /** Bluff combos per value combo on the river: B / (P + B). */
 export const bluffsPerValue = (pot: number, bet: number): number => bet / (pot + bet)
 
+/**
+ * 95% Wilson interval for a frequency seen `k` times in `n` chances: the range of true frequencies
+ * the sample is consistent with. Reads (n = 0) give the whole 0–1 range.
+ */
+export function wilson(k: number, n: number, z = 1.96): [number, number] {
+  if (n <= 0) return [0, 1]
+  const p = k / n
+  const d = 1 + (z * z) / n
+  const centre = (p + (z * z) / (2 * n)) / d
+  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / d
+  return [Math.max(0, centre - half), Math.min(1, centre + half)]
+}
+
 /** Stack-to-pot ratio. */
 export const spr = (stack: number, pot: number): number => stack / pot
 

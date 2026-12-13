@@ -70,9 +70,9 @@ await page.goto(`${BASE}#/settings`)
 await page.getByLabel(/Unlock every module/).check()
 await page.goto(`${BASE}#/study`)
 await page.screenshot({ path: `${OUT}/study.png`, fullPage: true })
-note((await page.locator('a.module-row').count()) === 13, 'thirteen modules are open after unlocking')
+note((await page.locator('a.module-row').count()) === 15, 'fifteen modules are open after unlocking')
 
-for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12']) {
+for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12', 'm13', 'm14']) {
   await page.goto(`${BASE}#/study/${id}`)
   await page.locator('.lesson').waitFor()
   note((await page.locator('.lesson-section').count()) >= 4, `${id}: lesson sections render`)
@@ -117,6 +117,19 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm
     }
     await play.getByRole('button', { name: 'Reveal the bot' }).click()
     note(await play.getByText(/The bot bluffed \d+% of its air hands/).isVisible(), 'm4: caller game reveals the bot')
+  }
+  if (id === 'm13') {
+    const ex = page.locator('.panel', { hasText: 'Best response to the button' })
+    await ex.getByRole('button', { name: '½' }).click()
+    note((await ex.locator('.col-chart .col').count()) === 8, 'm13: best-response chart shows eight bluff factors')
+    note(await page.locator('.panel', { hasText: 'The cost of being wrong' }).getByText('best').first().isVisible(), 'm13: cost table renders')
+  }
+  if (id === 'm14') {
+    const calc = page.locator('.panel', { hasText: 'ICM calculator' })
+    await calc.getByLabel('Player A chips').fill('3000')
+    note((await calc.locator('tbody tr').count()) === 4, 'm14: ICM calculator lists four players')
+    const pf = page.locator('.panel', { hasText: 'Heads-up push/fold' })
+    note(await pf.getByText(/the small blind shoves \d+% of hands/).isVisible(), 'm14: push/fold chart renders')
   }
   if (id === 'm12') {
     const t = page.locator('.panel', { hasText: 'Realization by hand on the turn' })
@@ -316,7 +329,7 @@ await p2.evaluate(() =>
     JSON.stringify({ version: 1, modules: {}, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
   ),
 )
-for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12']) {
+for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12', 'm13', 'm14']) {
   await p2.goto(`${BASE}#/study/${id}`)
   await p2.reload()
   await p2.locator('.lesson').waitFor()

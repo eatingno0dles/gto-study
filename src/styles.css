@@ -1592,3 +1592,33 @@ a.pillar:hover {
     width: 56px;
   }
 }
+
+/* ---------- Module 13: small column chart ---------- */
+.col-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 120px;
+}
+.col-chart .col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.col-chart .col i {
+  display: block;
+  width: 100%;
+  max-width: 40px;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: var(--info);
+}
+.col-chart .col span {
+  font-size: 12px;
+  white-space: nowrap;
+}

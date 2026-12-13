@@ -11,6 +11,8 @@ import * as m9 from './modules/m9'
 import * as m10 from './modules/m10'
 import * as m11 from './modules/m11'
 import * as m12 from './modules/m12'
+import * as m13 from './modules/m13'
+import * as m14 from './modules/m14'
 import type { StudyModule } from './types'
 
 export const MODULES: StudyModule[] = [
@@ -151,6 +153,8 @@ export const MODULES: StudyModule[] = [
     title: 'Exploiting real opponents',
     summary: 'Diagnose a leak, pick the direction of the adjustment, and decide how far to go.',
     minutes: 30,
+    Lesson: m13.Lesson,
+    gate: m13.gate,
   },
   {
     id: 'm14',
@@ -159,6 +163,8 @@ export const MODULES: StudyModule[] = [
     title: 'Tournaments and ICM',
     summary: 'Stack depth, push/fold, and why chips are not worth their face value near the money.',
     minutes: 30,
+    Lesson: m14.Lesson,
+    gate: m14.gate,
   },
 ]
 
