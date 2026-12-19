@@ -328,6 +328,7 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
 {
   // Leave and come back so the trainer starts from its setup again.
   await page.goto(`${BASE}#/`)
+  await page.locator('.hero').waitFor()
   await page.goto(`${BASE}#/practice`)
   const setup = page.locator('.panel', { hasText: 'Set up a postflop drill' })
   await setup.getByRole('button', { name: 'Play full hands' }).click()
@@ -363,6 +364,7 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
 // and continuing to the end; then the phone width, with no sideways scrolling.
 async function workItOut(pg, label, detail) {
   await pg.goto(`${BASE}#/`)
+  await pg.locator('.hero').waitFor()
   await pg.goto(`${BASE}#/practice`)
   const setup = pg.locator('.panel', { hasText: 'Set up a postflop drill' })
   await setup.getByRole('button', { name: 'Work it out' }).click()
@@ -417,6 +419,7 @@ await workItOut(page, 'desktop', 'Every step')
 // Spot builder: a narrow BTN range on a turn, solved in the browser, then a river.
 {
   await page.goto(`${BASE}#/`)
+  await page.locator('.hero').waitFor()
   await page.goto(`${BASE}#/solver/build`)
   const solveBtn = page.getByRole('button', { name: /Solve the turn/ })
   const ready = await solveBtn.waitFor({ timeout: 20000 }).then(() => true, () => false)
