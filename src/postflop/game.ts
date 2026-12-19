@@ -235,7 +235,8 @@ export interface ComboDetail {
   /** Weight in the range here (preflop weight × reach). */
   weight: number
   mix: number[]
-  /** River nodes only: EV of each action in chips (folding is 0), and equity. */
+  /** Nodes with EVs (river solves; flop and turn once the library's EVs are loaded): EV of each
+   * action in chips (folding is 0). Equity is on river nodes only. */
   ev?: number[]
   equity?: number
 }
@@ -263,6 +264,42 @@ export function comboDetail(f: PfFile, st: PfState, weights: readonly number[], 
     })
   }
   return out
+}
+
+/**
+ * Each hand class's EV for the actor at this decision, in chips: every combo's EV under its own
+ * strategy (the action EVs weighted by how often it takes each action), averaged over the class
+ * by range weight. NaN for classes out of range or without EVs; null when the node has none.
+ */
+export function classEv(f: PfFile, st: PfState, weights: readonly number[]): number[] | null {
+  const node = st.node
+  if (node.tag !== 0 || !node.actionEv) return null
+  const p = node.player
+  const n = handCount(f, p)
+  const k = node.actions.length
+  const board = new Set(st.board)
+  const sum = new Float64Array(169)
+  const tot = new Float64Array(169)
+  for (let h = 0; h < n; h++) {
+    const [c1, c2] = handCards(f, p, h)
+    if (board.has(c1) || board.has(c2)) continue
+    const cls = classOf(c1, c2)
+    const w = weights[cls] * st.reach[p][h]
+    if (w <= 0) continue
+    let ev = 0
+    let ok = true
+    for (let a = 0; a < k; a++) {
+      const x = prob(node, n, a, h)
+      if (x <= 0) continue
+      const v = node.actionEv[a * n + h]
+      if (Number.isNaN(v)) ok = false
+      else ev += x * v
+    }
+    if (!ok) continue
+    sum[cls] += w * ev
+    tot[cls] += w
+  }
+  return Array.from(sum, (s, c) => (tot[c] > 0 ? s / tot[c] : NaN))
 }
 
 // ---------- Colours and order ----------

@@ -1,4 +1,5 @@
 import { moduleStatus, useProgress } from '../lib/progress'
+import { useReview } from '../lib/reviewStore'
 import { Link } from '../lib/router'
 import { MODULES, READY_IDS } from '../study/curriculum'
 
@@ -8,6 +9,7 @@ export function Home() {
   const passed = ready.filter((m) => ['passed', 'mastered'].includes(moduleStatus(progress, READY_IDS, m.id)))
   const next = ready.find((m) => moduleStatus(progress, READY_IDS, m.id) === 'open') ?? ready[0]
   const started = passed.length > 0
+  const review = useReview()
 
   return (
     <div className="page">
@@ -21,6 +23,11 @@ export function Home() {
           <Link to={`/study/${next.id}`} className="btn btn-primary">
             {started ? `Continue: Module ${next.number}` : 'Start with Module 0'}
           </Link>
+          {review.topics.length > 0 && (
+            <Link to="/study/review" className="btn">
+              {review.due ? `Review · ${review.due} due` : 'Review'}
+            </Link>
+          )}
           <Link to="/study" className="btn">
             See the whole course
           </Link>

@@ -5,9 +5,11 @@ import { Stat } from '../ui/controls'
 import { Panel } from '../ui/lesson'
 import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile } from './format'
 import { actionLabel, advance, classOf, fmtChips, gridView, initialState, lineTokens, pfColours, pfOrder, type PfState } from './game'
-import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfIndex } from './load'
+import { hasEv, loadFlopEv, loadTurnEv } from './ev'
+import { MORE_SPOTS, PF_SPOTS, describeLoadError, liveSpots, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
-import { StepDrill } from './StepDrill'
+import { Calibration, WorkItOut } from './WorkItOut'
+import { setDetail, useWalkProgress } from './walkStore'
 import { Story, cardText, holeOf, pct, rangesFor } from './trainerParts'
 import { decodeRiverTree, handRiverInputs, riverSettings } from './river'
 import { cachedRiver, cancelPrefetches, describeRiverError, prefetchHandRivers, solveRiver, warmSolver } from './riverClient'
@@ -70,6 +72,17 @@ function saveRecords(r: Records) {
 }
 
 const recordKey = (spot: string, hero: 0 | 1, street: string) => `${spot}|${hero}|${street}`
+
+/**
+ * Puts the solver's EVs on the flop decisions (and, on the turn, that card's decisions) when the
+ * library has them for this flop, so answers are graded by EV lost. Optional: without them (or if
+ * they fail to load) grading falls back to the solution's frequencies.
+ */
+async function withEvs(spot: string, rec: PfFlopRecord | undefined, st: PfState): Promise<void> {
+  if (!rec || !hasEv(rec)) return
+  await loadFlopEv(spot, rec.flop).catch(() => {})
+  if (st.board.length >= 4) await loadTurnEv(spot, rec.flop, st.board[3]).catch(() => {})
+}
 async function prepare(q: PfQuestion): Promise<Prepared> {
   const index = await loadIndex(q.spot)
   const rec = index.flops.find((x) => x.flop === q.flop)
@@ -77,6 +90,7 @@ async function prepare(q: PfQuestion): Promise<Prepared> {
   const [f, weights] = await Promise.all([loadFlop(q.spot, rec.file), rangesFor(index)])
   const st = questionState(f, q)
   if (!st) throw new Error('This hand no longer fits the solved tree.')
+  await withEvs(q.spot, rec, st)
   return { q, f, index, weights, st }
 }
 
@@ -95,7 +109,10 @@ async function makeQuestion(setup: Setup, records: Records): Promise<Prepared> {
       if (!r) continue
       const q: PfQuestion = { spot: k.spot, flop: rec.flop, line: r.line, hero: k.hero, hands: r.hands }
       const st = questionState(f, q)
-      if (st) return { q, f, index, weights, st }
+      if (st) {
+        await withEvs(k.spot, rec, st)
+        return { q, f, index, weights, st }
+      }
     }
   }
   throw new Error('Could not deal a hand for this drill. Try adding more spots or streets.')
@@ -104,6 +121,14 @@ async function makeQuestion(setup: Setup, records: Records): Promise<Prepared> {
 export function PostflopTrainer() {
   const [setup, setSetup] = useState<Setup>({ mode: 'single', spots: [PF_SPOTS[0].id], seats: ['oop', 'ip'], streets: ['flop'], skipPure: true })
   const [records, setRecords] = useState<Records>(loadRecords)
+  const [more, setMore] = useState<typeof MORE_SPOTS>([])
+  useEffect(() => {
+    let on = true
+    void liveSpots().then((m) => on && setMore(m))
+    return () => {
+      on = false
+    }
+  }, [])
   const [cur, setCur] = useState<Prepared | null>(null)
   const [started, setStarted] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -148,7 +173,7 @@ export function PostflopTrainer() {
     (action: number) => {
       if (!cur || answer || loading) return
       const { q, f, st } = cur
-      const graded = gradePf(st.node, handCount(f, q.hero), q.hands[q.hero], action)
+      const graded = gradePf(st.node, handCount(f, q.hero), q.hands[q.hero], action, st.pot + st.invested[0] + st.invested[1])
       setAnswer({ action, graded })
       const miss = isMiss(graded.grade)
       if (miss && !q.review) setQueue((x) => [...x, { q, due: count + 3 + Math.floor(Math.random() * 4) }])
@@ -202,6 +227,24 @@ export function PostflopTrainer() {
             onToggle={(v) => setSetup({ ...setup, mode: v as Setup['mode'] })}
           />
           <ChipRow label="Spots" items={PF_SPOTS.map((s) => [s.id, s.label])} on={setup.spots} onToggle={(v) => setSetup({ ...setup, spots: toggle(setup.spots, v) })} />
+          {more.length > 0 && (
+            <details open={more.some((s) => setup.spots.includes(s.id))}>
+              <summary className="muted small" style={{ cursor: 'pointer' }}>
+                More spots ({more.length}): other 3-bet pots, 4-bet pots and small-blind calls
+              </summary>
+              <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
+                {[...new Set(more.map((s) => s.group))].map((g) => (
+                  <ChipRow
+                    key={g}
+                    label={g}
+                    items={more.filter((s) => s.group === g).map((s) => [s.id, s.label])}
+                    on={setup.spots}
+                    onToggle={(v) => setSetup({ ...setup, spots: toggle(setup.spots, v) })}
+                  />
+                ))}
+              </div>
+            </details>
+          )}
           <ChipRow
             label="Your seat"
             items={[
@@ -228,6 +271,7 @@ export function PostflopTrainer() {
           </label>
             </>
           )}
+          {setup.mode === 'steps' && <WalkSetup />}
           <div className="btn-row">
             <button
               className="btn btn-primary"
@@ -247,7 +291,7 @@ export function PostflopTrainer() {
               ? 'Both players are dealt a real hand from their preflop ranges, and the hand is played out with the solved strategies until it is your turn on the chosen street.'
               : setup.mode === 'full'
                 ? 'Both players are dealt a real hand. You make every decision for your seat; your opponent plays the solved strategy for its exact cards, and the hand runs from the flop to a fold or a showdown. Rivers are solved in your browser when they come.'
-                : 'A river decision taken apart. Before you decide, you estimate the numbers behind it: how much of their range beats you, the price or how often they fold, your equity when called, and the EV. Each estimate is checked against the exact value with the working shown, then you decide. River spots, because there every number is exact.'}{' '}
+                : 'A whole hand, from preflop to the end, taken apart into the numbers behind it. After each of your opponent’s actions you estimate what it says about their range, and watch the range narrow; at each of your decisions you estimate your equity, the price and how often a bet gets folds, then decide. Afterwards you see the solver’s EV of every action, and your action’s EV split into where it comes from: their folds, their calls, their raises, and the later streets.'}{' '}
             Each new flop is a 1–3 MB download.
           </p>
         </div>
@@ -255,7 +299,7 @@ export function PostflopTrainer() {
     )
   }
 
-  if (setup.mode === 'steps') return <StepDrill spots={setup.spots} seats={setup.seats} onExit={() => setStarted(false)} />
+  if (setup.mode === 'steps') return <WorkItOut spots={setup.spots} seats={setup.seats} onExit={() => setStarted(false)} />
 
   if (setup.mode === 'full')
     return (
@@ -301,6 +345,29 @@ export function PostflopTrainer() {
           ← Change drill
         </button>
       </div>
+    </>
+  )
+}
+
+function WalkSetup() {
+  const p = useWalkProgress()
+  return (
+    <>
+      <ChipRow
+        label="Detail"
+        items={[
+          ['key', 'Key steps'],
+          ['every', 'Every step'],
+        ]}
+        on={[p.detail]}
+        onToggle={(v) => setDetail(v as 'key' | 'every')}
+      />
+      <p className="muted small" style={{ margin: '-6px 0 0' }}>
+        {p.detail === 'key'
+          ? 'Key steps: about 6–9 questions a hand. Actions that tell you little are narrated, equity is asked only when something changed, and the price question fades once you get it right five times in a row.'
+          : 'Every step: every range question, equity at every decision, the price every time, and whether your hand will make more or less than its equity from here.'}
+      </p>
+      <Calibration />
     </>
   )
 }
@@ -424,6 +491,11 @@ function Feedback({
         <span className="muted" style={{ fontWeight: 500 }}>
           {' '}
           · the solution takes this action {pct(g.freq)} of the time with this hand
+          {g.evs && g.evLoss !== undefined && g.best !== undefined
+            ? g.evLoss < 0.05
+              ? `; worth ${evStr(g.evs[answer.action])}, as much as the best play`
+              : `; worth ${evStr(g.evs[answer.action])}, ${g.evLoss.toFixed(2)}bb less than ${labels[g.best].toLowerCase()} (${evStr(g.evs[g.best])})`
+            : ''}
         </span>
       </div>
       <p style={{ margin: '6px 0 10px' }}>
@@ -462,10 +534,10 @@ function Feedback({
         )}
         <div className="stack small">
           <p className="muted" style={{ margin: 0 }}>
-            The grid is your whole range here; your hand class is outlined. The library stores strategies, not per-hand EVs, so
-            answers are graded by how often the solution takes your action with your exact hand: its most frequent action is best,
-            20% or more is correct, 3% or more an inaccuracy, less is wrong. Betting a hand the solution bets, at another size,
-            counts as an inaccuracy.
+            The grid is your whole range here; your hand class is outlined.{' '}
+            {g.basis === 'ev'
+              ? 'Answers are graded by the EV you give up against the best action the solution uses with your exact hand, scaled to the pot: actions within about 0.05bb of each other are equally good, however often the solution mixes them. EV counts the chips you win from here minus the chips you put in from here, so folding is 0.'
+              : 'This flop has no EVs in the library yet, so answers are graded by how often the solution takes your action with your exact hand: its most frequent action is best, 20% or more is correct, 3% or more an inaccuracy, less is wrong. Betting a hand the solution bets, at another size, counts as an inaccuracy.'}
           </p>
           {isMiss(g.grade) && !q.review && !full && <p style={{ margin: 0 }}>This hand will come back in a few questions.</p>}
           <div className="btn-row">
@@ -485,6 +557,7 @@ function Feedback({
 }
 
 const colours = (st: PfState & { node: PfDecision }) => pfColours(st.node.actions)
+const evStr = (x: number) => `${x < -0.0049 ? '−' : '+'}${Math.abs(x).toFixed(2)}bb`
 
 // ---------- Full hands ----------
 
@@ -504,6 +577,7 @@ interface HandSetup {
   spot: string
   /** Turn and river cards, from a deck shuffled when the hand is dealt (so rivers can be solved early). */
   deal: CardDeal
+  rec: PfFlopRecord
 }
 
 const START_BB = 100
@@ -577,10 +651,12 @@ function FullHand({
       const [f, weights] = await Promise.all([loadFlop(k.spot, rec.file), rangesFor(index)])
       const hands = dealHands(f, weights, k.hero, Math.random)
       if (!hands) throw new Error('Could not deal a hand on this flop. Try again.')
-      const h: HandSetup = { f, index, weights, hero: k.hero, hands, flop: rec.flop, spot: k.spot, deal: deckDeal(shuffledDeck(f, hands, Math.random)) }
+      const h: HandSetup = { f, index, weights, hero: k.hero, hands, flop: rec.flop, spot: k.spot, deal: deckDeal(shuffledDeck(f, hands, Math.random)), rec }
+      await withEvs(k.spot, rec, initialState(f))
       setHand(h)
       setSt(null)
       const s = await playToHero(f, initialState(f), hands, k.hero, Math.random, solverFor(h), h.deal)
+      await withEvs(h.spot, h.rec, s)
       finish(h, s)
     } catch (e) {
       setBusy(null)
@@ -598,9 +674,9 @@ function FullHand({
     (action: number) => {
       if (!hand || !st || st.node.tag !== 0 || answer || busy) return
       const node = st.node
-      const graded = gradePf(node, handCount(hand.f, hand.hero), hand.hands[hand.hero], action)
+      const graded = gradePf(node, handCount(hand.f, hand.hero), hand.hands[hand.hero], action, st.pot + st.invested[0] + st.invested[1])
       const labels = node.actions.map((a) => actionLabel(a, st, hand.hero))
-      const best = graded.mix.indexOf(Math.max(...graded.mix))
+      const best = graded.best ?? graded.mix.indexOf(Math.max(...graded.mix))
       setAnswer({ action, graded })
       setLog((l) => [...l, { street: st.street, label: labels[action], graded, best: labels[best] }])
       const miss = isMiss(graded.grade)
@@ -619,6 +695,7 @@ function FullHand({
       setAnswer(null)
       setSt(after)
       const s = await playToHero(hand.f, after, hand.hands, hand.hero, Math.random, solverFor(hand), hand.deal)
+      await withEvs(hand.spot, hand.rec, s)
       finish(hand, s)
     } catch (e) {
       setBusy(null)
@@ -762,7 +839,7 @@ function HandOver({ hand, st, log, onNext }: { hand: HandSetup; st: PfState; log
                     <td>{d.street[0].toUpperCase() + d.street.slice(1)}</td>
                     <td>{d.label}</td>
                     <td className={GRADE_INFO[d.graded.grade].tone === 'good' ? 'good' : GRADE_INFO[d.graded.grade].tone === 'bad' ? 'bad' : 'warn'}>
-                      {GRADE_INFO[d.graded.grade].label} · {pct(d.graded.freq)}
+                      {GRADE_INFO[d.graded.grade].label} · {d.graded.evLoss !== undefined ? `−${d.graded.evLoss.toFixed(2)}bb` : pct(d.graded.freq)}
                     </td>
                     <td>
                       {d.best} {pct(Math.max(...d.graded.mix))}

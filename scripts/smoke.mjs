@@ -54,7 +54,8 @@ await waitForServer()
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' })
 const page = await ctx.newPage()
-page.on('console', (m) => m.type() === 'error' && problems.push(`console error: ${m.text()}`))
+// The list of extra solved spots is optional (the site falls back to the main spots without it).
+page.on('console', (m) => m.type() === 'error' && !m.location().url.endsWith('/postflop/v1/spots.json') && problems.push(`console error: ${m.text()}`))
 page.on('pageerror', (e) => problems.push(`page error: ${e.message}`))
 
 await page.goto(BASE)
@@ -181,6 +182,37 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm
   await page.screenshot({ path: `${OUT}/${id}.png`, fullPage: true })
 }
 
+// Review: with modules passed three days ago, a full mixed session runs to a summary.
+{
+  const at = Date.now() - 3 * 86400000
+  await page.evaluate((at) => {
+    const modules = Object.fromEntries(['m0', 'm1', 'm4', 'm8'].map((m) => [m, { attempts: [{ at, score: 9, total: 10, passed: true }] }]))
+    localStorage.setItem('gto-study/progress/v1', JSON.stringify({ version: 1, modules, settings: { theme: 'system', fourColour: true, unlockAll: true } }))
+    localStorage.removeItem('gto-study/review/v1')
+  }, at)
+  await page.goto(`${BASE}#/study`)
+  await page.reload()
+  note(await page.locator('.review-banner').getByText(/\d+ skills due for review/).isVisible(), 'review: the study index shows what is due')
+  await page.locator('.review-banner').getByRole('link', { name: 'Review now' }).click()
+  await page.getByRole('button', { name: /Start a review/ }).click()
+  for (let q = 0; q < 10; q++) {
+    const panel = page.locator('.panel', { hasText: `Question ${q + 1} of 10` })
+    await panel.waitFor()
+    if (await panel.locator('.q-number input').count()) {
+      await panel.locator('.q-number input').fill('1')
+      await panel.getByRole('button', { name: 'Check' }).click()
+    } else await panel.locator('.q-option').first().click()
+    await panel.locator('.q-feedback').waitFor()
+    await panel.getByRole('button', { name: /Next question|See the summary/ }).click()
+  }
+  const done = page.locator('.panel', { hasText: 'Session done' })
+  await done.waitFor()
+  note(await done.getByText(/\d+ \/ 10 right/).isVisible(), `review: a session runs to a summary (${await done.locator('h3').last().innerText()})`)
+  const stored = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('gto-study/review/v1') ?? '{}').topics ?? {}).length)
+  note(stored >= 9, `review: the session is scheduled (${stored} skills stored)`)
+  await page.screenshot({ path: `${OUT}/review.png`, fullPage: true })
+}
+
 // Solver and trainer: either the solved ranges load, or the page says they are not generated yet.
 for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has-text("Start ·")']]) {
   await page.goto(`${BASE}${route}`)
@@ -233,6 +265,40 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
     ]).catch(() => false)
     note(solved && (await view.getByText('to act on the river').isVisible()), `postflop: a river is solved in the browser (${Date.now() - t0} ms)`)
     await page.screenshot({ path: `${OUT}/postflop.png`, fullPage: true })
+  }
+}
+
+// Postflop browser: guess first, and per-hand EVs on a flop that has them (AsKh7d) and one that does not.
+{
+  await page.goto(`${BASE}#/solver?pf=srp-btn-bb&f=AsKh7d&pl=x`)
+  await page.reload()
+  const view = page.getByTestId('pf-view')
+  const loaded = await view.locator('.sgrid').waitFor({ timeout: 45000 }).then(() => true, () => false)
+  if (!loaded) note(true, 'guess first / EV: library unreachable from here, skipped')
+  else {
+    await view.getByLabel(/Guess first/).check()
+    const guess = view.locator('.panel', { hasText: 'Strategy hidden' })
+    await guess.waitFor()
+    note(!/· \d+%/.test(await view.locator('.table-actions').innerText()), 'guess first: frequencies are hidden until the guess')
+    await guess.locator('input[type=range]').fill('60')
+    await guess.getByRole('button', { name: 'Reveal' }).click()
+    note(await view.locator('.q-feedback').getByText(/You said 60%, the range (bets|raises|calls|checks|goes all-in) \d+%/).isVisible(), 'guess first: the reveal gives the signed error')
+    await view.getByLabel(/Guess first/).uncheck()
+    note(/· \d+%/.test(await view.locator('.table-actions').innerText()), 'guess first: off shows the frequencies again')
+    const hasEv = /EV/.test(await page.getByLabel('Solved flop').locator('option:checked').innerText())
+    if (!hasEv) note(true, 'EV: AsKh7d has no EVs in the library yet, skipped')
+    else {
+      await view.getByRole('button', { name: 'EV', exact: true }).click({ timeout: 30000 })
+      await view.locator('.scell[aria-label="AKo"]').hover()
+      note(await view.getByText(/AKo: [+−][\d.]+bb on average/).isVisible(), 'EV: the grid colours by EV on the flop')
+      note(/EV check [+−][\d.]+bb/.test(await view.locator('.combo-ev').first().innerText()), 'EV: hand detail shows each action’s EV on the flop')
+      await view.getByRole('button', { name: 'Strategy', exact: true }).click()
+    }
+    await page.goto(`${BASE}#/solver?pf=srp-sb-bb&f=AsKh7d`)
+    await page.reload()
+    await view.locator('.sgrid').waitFor({ timeout: 45000 })
+    await view.locator('.scell:not(.out)').first().hover()
+    note((await view.getByRole('button', { name: 'EV', exact: true }).count()) === 0 && (await view.locator('.combo-ev').count()) === 0, 'EV: a flop without EVs shows none')
   }
 }
 
@@ -293,35 +359,60 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
   note(finished && (await page.getByText(/Showdown|folds/).first().isVisible()), `postflop full hand: played to the end (${decisions} decisions)`)
 }
 
-// Postflop trainer, Work it out: estimate every step of one river spot, then decide.
-{
-  await page.goto(`${BASE}#/`)
-  await page.goto(`${BASE}#/practice`)
-  const setup = page.locator('.panel', { hasText: 'Set up a postflop drill' })
+// Postflop trainer, Work it out: one whole hand from preflop, estimating each number, deciding,
+// and continuing to the end; then the phone width, with no sideways scrolling.
+async function workItOut(pg, label, detail) {
+  await pg.goto(`${BASE}#/`)
+  await pg.goto(`${BASE}#/practice`)
+  const setup = pg.locator('.panel', { hasText: 'Set up a postflop drill' })
   await setup.getByRole('button', { name: 'Work it out' }).click()
+  await setup.getByRole('button', { name: detail }).click()
   await setup.getByRole('button', { name: 'Start' }).click()
-  let steps = 0
+  let estimates = 0
+  let decisions = 0
+  let evTable = false
+  let breakdown = false
   let state = ''
-  for (let guard = 0; guard < 12; guard++) {
+  for (let guard = 0; guard < 80; guard++) {
     state = await Promise.race([
-      page.locator('.step.current input').waitFor({ timeout: 90000 }).then(() => 'input'),
-      page.getByRole('button', { name: /Next step|Make your decision/ }).waitFor({ timeout: 90000 }).then(() => 'next'),
-      page.locator('.act-btn:not([disabled])').first().waitFor({ timeout: 90000 }).then(() => 'decide'),
+      pg.locator('.walk .step.current input').waitFor({ timeout: 90000 }).then(() => 'input'),
+      pg.locator('.walk .step.current .btn-row .btn-sm:not(.btn-primary)').first().waitFor({ timeout: 90000 }).then(() => 'choice'),
+      pg.getByRole('button', { name: 'Next →' }).waitFor({ timeout: 90000 }).then(() => 'next'),
+      pg.locator('.walk .act-btn:not([disabled])').first().waitFor({ timeout: 90000 }).then(() => 'decide'),
+      pg.getByRole('button', { name: /Continue the hand|Finish the hand/ }).waitFor({ timeout: 90000 }).then(() => 'carry'),
+      pg.getByRole('button', { name: 'Next hand' }).waitFor({ timeout: 90000 }).then(() => 'over'),
+      pg.getByText('Something went wrong').waitFor({ timeout: 90000 }).then(() => 'error'),
     ]).catch(() => 'timeout')
     if (state === 'input') {
-      await page.locator('.step.current input').fill('30')
-      await page.locator('.step.current button[type=submit]').click()
-      steps++
-    } else if (state === 'next') await page.getByRole('button', { name: /Next step|Make your decision/ }).click()
-    else break
+      await pg.locator('.walk .step.current input').fill('30')
+      await pg.keyboard.press('Enter')
+      await pg.locator('.walk .step-result').last().waitFor()
+      estimates++
+    } else if (state === 'choice') {
+      await pg.locator('.walk .step.current .btn-row .btn-sm:not(.btn-primary)').first().click()
+      estimates++
+    } else if (state === 'next') await pg.getByRole('button', { name: 'Next →' }).click()
+    else if (state === 'decide') {
+      const btns = pg.locator('.walk .act-btn:not([disabled])')
+      const texts = await btns.allTextContents()
+      await btns.nth(Math.max(0, texts.findIndex((t) => !/Fold/.test(t)))).click()
+      decisions++
+    } else if (state === 'carry') {
+      evTable ||= await pg.getByRole('columnheader', { name: 'Solver’s EV' }).last().isVisible()
+      breakdown ||= (await pg.locator('.walk .wf-total').count()) > 0
+      await pg.getByRole('button', { name: /Continue the hand|Finish the hand/ }).click()
+    } else break
   }
-  if (state !== 'decide') note(false, `work it out: ${state}`)
-  else {
-    note(steps >= 3, `work it out: ${steps} steps estimated and checked`)
-    await page.locator('.act-btn:not([disabled])').first().click()
-    note(await page.getByRole('columnheader', { name: 'Solver’s EV' }).isVisible(), 'work it out: the decision shows every action’s EV')
-  }
+  if (state !== 'over') return note(false, `work it out (${label}): ${state}`)
+  note(estimates >= 3 && decisions >= 1, `work it out (${label}): a whole hand played, ${estimates} estimates and ${decisions} decisions`)
+  note(evTable && breakdown, `work it out (${label}): decisions show every action’s EV and an EV breakdown`)
+  note((await pg.locator('.walk .funnel-row').count()) >= 2, `work it out (${label}): the summary shows how their range narrowed`)
+  note(await pg.getByText('Your calibration').isVisible(), `work it out (${label}): the summary shows your calibration`)
+  const overflow = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  note(overflow <= 1, `work it out (${label}): no sideways scroll (overflow ${overflow}px)`)
+  await pg.screenshot({ path: `${OUT}/work-it-out-${label}.png`, fullPage: true })
 }
+await workItOut(page, 'desktop', 'Every step')
 
 // Spot builder: a narrow BTN range on a turn, solved in the browser, then a river.
 {
@@ -359,14 +450,26 @@ await p2.evaluate(() =>
     JSON.stringify({ version: 1, modules: {}, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
   ),
 )
-for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12', 'm13', 'm14']) {
+await p2.evaluate(() =>
+  localStorage.setItem(
+    'gto-study/progress/v1',
+    JSON.stringify({ version: 1, modules: { m8: { attempts: [{ at: Date.now() - 2 * 86400000, score: 9, total: 10, passed: true }] } }, settings: { theme: 'system', fourColour: true, unlockAll: true } }),
+  ),
+)
+for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12', 'm13', 'm14', 'review']) {
   await p2.goto(`${BASE}#/study/${id}`)
   await p2.reload()
-  await p2.locator('.lesson').waitFor()
+  await p2.locator(id === 'review' ? 'h1' : '.lesson').waitFor()
+  if (id === 'review') {
+    await p2.getByRole('button', { name: /Start a review/ }).click()
+    await p2.locator('.q-prompt').waitFor()
+  }
   const overflow = await p2.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   note(overflow <= 1, `${id}: no sideways scroll at 390px (overflow ${overflow}px)`)
   await p2.screenshot({ path: `${OUT}/${id}-phone.png`, fullPage: true })
 }
+
+await workItOut(p2, 'phone', 'Key steps')
 
 await browser.close()
 stop()

@@ -4,6 +4,7 @@ import { useProgress } from './lib/progress'
 import { Home } from './pages/Home'
 import { ModulePage } from './pages/ModulePage'
 import { Practice } from './pages/Practice'
+import { Review } from './pages/Review'
 import { Settings } from './pages/Settings'
 import { Solver } from './pages/Solver'
 import { BuildPage } from './postflop/SpotBuilder'
@@ -38,6 +39,7 @@ export default function App() {
   let page
   if (route === '/') page = <Home />
   else if (route === '/study') page = <StudyIndex />
+  else if (route === '/study/review') page = <Review />
   else if (route.startsWith('/study/')) page = <ModulePage id={route.slice('/study/'.length)} />
   else if (route === '/practice') page = <Practice />
   else if (route === '/solver' || route.startsWith('/solver?')) page = <Solver />

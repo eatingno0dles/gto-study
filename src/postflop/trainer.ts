@@ -3,6 +3,7 @@ import { categoryOf, describeHand, evaluate } from '../poker/evaluator'
 import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile, type PfNode, type RiverInfo } from './format'
 import { advance, classOf, followLine, initialState, prob, type PfState } from './game'
 import { enterRiver } from './river'
+import { handType, type HandType } from './summary'
 import type { Grade } from '../preflop/trainer'
 
 // The postflop trainer: deal both players a hand from their ranges, play the hand out with the
@@ -120,19 +121,65 @@ export interface PfGraded {
   /** The chosen action is a bet or raise at a size the solution rarely uses, but it does bet or raise this hand. */
   sizeOnly: boolean
   mix: number[]
+  /** 'ev' when the node has the solver's EV of every action for this hand, else 'frequency'. */
+  basis: 'ev' | 'frequency'
+  /** With EVs: each action's EV in bb (folding 0), the best one the solution uses, and what the chosen action gives up, in bb. */
+  evs?: number[]
+  best?: number
+  evLoss?: number
 }
 
 const aggressive = (kind: string) => kind === 'bet' || kind === 'raise' || kind === 'allin'
 
+/** Each action's EV for this hand in chips, or null when the node has none for it. */
+export function handEvs(node: PfDecision, n: number, hand: number): number[] | null {
+  const ev = node.actionEv
+  if (!ev) return null
+  const out = node.actions.map((_, a) => ev[a * n + hand])
+  return out.every((x) => Number.isFinite(x)) ? out : null
+}
+
+/** EV-loss bands as a share of the pot at the decision (with a floor in bb), like the preflop trainer's EV_BANDS. */
+export const PF_EV_BANDS = {
+  /** Within this of the best, actions count as equally good. */
+  same: { pot: 0, bb: 0.05 },
+  best: { pot: 0.002, bb: 0.02 },
+  correct: { pot: 0.015, bb: 0.05 },
+  inaccuracy: { pot: 0.05, bb: 0.15 },
+  mistake: { pot: 0.15, bb: 0.5 },
+}
+const band = (b: { pot: number; bb: number }, potBb: number) => Math.max(b.bb, b.pot * potBb)
+
 /**
- * Graded by how often the solution takes the action with this exact hand: its most frequent action
- * is best, 20% or more is correct, 3% or more an inaccuracy, less is wrong. Betting or raising a
- * hand the solution mostly bets or raises, but at another size, is an inaccuracy rather than wrong.
+ * Grades a postflop action. When the node carries the solver's EV of every action for this hand
+ * (the EV sidecar on flop and turn, river solves), the grade is set by the EV given up against the
+ * best action the solution actually uses, in bands scaled to the pot `potChips` (as the preflop
+ * trainer grades by EV lost): two actions worth the same are both fine, however rarely one is
+ * mixed. Without EVs it falls back to how often the solution takes the action with this exact
+ * hand: its most frequent action is best, 20% or more is correct, 3% or more an inaccuracy, less
+ * is wrong; betting a hand the solution mostly bets, at another size, is an inaccuracy.
  */
-export function gradePf(node: PfDecision, n: number, hand: number, action: number): PfGraded {
+export function gradePf(node: PfDecision, n: number, hand: number, action: number, potChips?: number): PfGraded {
   const mix = node.actions.map((_, a) => prob(node, n, a, hand))
   const freq = mix[action]
   const top = Math.max(...mix)
+  const chips = handEvs(node, n, hand)
+  if (chips) {
+    const evs = chips.map((x) => x / CHIPS_PER_BB)
+    const used = evs.map((_, i) => i).filter((i) => mix[i] > 0.001)
+    const pool = used.length ? used : evs.map((_, i) => i)
+    const best = pool.reduce((b, i) => (evs[i] > evs[b] ? i : b), pool[0])
+    const evLoss = Math.max(0, evs[best] - evs[action])
+    // Without a pot, bands in bb as preflop (a 4bb pot).
+    const potBb = potChips !== undefined ? potChips / CHIPS_PER_BB : 4
+    let grade: Grade
+    if (freq >= top - 1e-6 || evLoss <= band(PF_EV_BANDS.best, potBb)) grade = 'best'
+    else if (evLoss <= band(PF_EV_BANDS.correct, potBb)) grade = 'correct'
+    else if (evLoss <= band(PF_EV_BANDS.inaccuracy, potBb)) grade = 'inaccuracy'
+    else if (evLoss <= band(PF_EV_BANDS.mistake, potBb)) grade = 'mistake'
+    else grade = 'blunder'
+    return { grade, freq, sizeOnly: false, mix, basis: 'ev', evs, best, evLoss }
+  }
   let grade: Grade
   if (freq >= top - 1e-6) grade = 'best'
   else if (freq >= 0.2) grade = 'correct'
@@ -146,7 +193,7 @@ export function gradePf(node: PfDecision, n: number, hand: number, action: numbe
       sizeOnly = true
     }
   }
-  return { grade, freq, sizeOnly, mix }
+  return { grade, freq, sizeOnly, mix, basis: 'frequency' }
 }
 
 // ---------- Reading the hand ----------
@@ -419,14 +466,50 @@ export function explainPf(
 
   const draws = read.draws.filter((d) => !d.includes('backdoor')).length > 0
   if (aggressive(main.kind)) {
-    if (equity >= 0.6) points.push(`Betting or raising is for value: plenty of worse hands in ${V}'s range still continue.`)
-    else if (equity < 0.45)
-      points.push(
-        draws
-          ? `This is a semi-bluff: it wins the pot when ${V} folds now, and its draws can still make the best hand when called.`
-          : `This works as a bluff: it rarely wins at showdown, so it gains mainly when ${V} folds hands that beat it.`,
-      )
-    else points.push(`A hand in the middle like this can bet to deny equity and to get value from weaker pairs and draws.`)
+    // Who folds and who continues against the main bet or raise, from their solved strategy.
+    const reply = advance(f, st, { action: order[0] })?.node
+    if (reply && reply.tag === 0 && reply.player === villain) {
+      const vn = handCount(f, villain)
+      const fi = reply.actions.findIndex((a) => a.kind === 'fold')
+      const dead = new Set([...hole, ...st.board])
+      const goOn: WeightedHand[] = []
+      const folds: Record<HandType, number> = { strong: 0, top: 0, pair: 0, draw: 0, air: 0 }
+      const conts: Record<HandType, number> = { strong: 0, top: 0, pair: 0, draw: 0, air: 0 }
+      let tot = 0
+      let fold = 0
+      for (let j = 0; j < vn; j++) {
+        const cards = handCards(f, villain, j)
+        if (dead.has(cards[0]) || dead.has(cards[1])) continue
+        const w = weights[villain][classOf(cards[0], cards[1])] * st.reach[villain][j]
+        if (w <= 1e-9) continue
+        const pf = fi >= 0 ? prob(reply, vn, fi, j) : 0
+        const t = handType(cards, st.board)
+        tot += w
+        fold += w * pf
+        folds[t] += w * pf
+        conts[t] += w * (1 - pf)
+        if (pf < 1) goOn.push({ cards, weight: w * (1 - pf) })
+      }
+      if (tot > 0) {
+        const mostly = (by: Record<HandType, number>, sum: number) =>
+          listText(
+            (Object.keys(by) as HandType[])
+              .filter((t) => by[t] / sum >= 0.15)
+              .sort((a, b) => by[b] - by[a])
+              .slice(0, 2)
+              .map((t) => `${TYPE_SHORT[t]} (${pctStr(by[t] / sum)})`),
+          )
+        const eqCont = goOn.length ? equityVs(hole, goOn, st.board, rng) : 0
+        const cont = 1 - fold / tot
+        points.push(
+          `If you ${labels[order[0]].toLowerCase()}, ${V} folds ${pctStr(fold / tot)} of the time${fold / tot >= 0.05 ? `, mostly ${mostly(folds, fold)}` : ''}, and continues ${pctStr(cont)}${cont >= 0.05 ? ` with mostly ${mostly(conts, tot - fold)}` : ''}.`,
+        )
+        if (cont >= 0.01)
+          points.push(
+            `Against the hands that continue you have ${pctStr(eqCont)} equity, against their whole range ${pctStr(equity)}${draws ? ' (your draws count in both)' : ''}.`,
+          )
+      }
+    }
   } else if (main.kind === 'check') {
     if (equity >= 0.7) points.push(`Strong hands sometimes check too, which keeps your checks from being only weak hands and lets ${V} bet.`)
     else if (equity >= 0.45)
@@ -454,6 +537,13 @@ export function explainPf(
 }
 
 const fmtBb = (chips: number) => `${Number((chips / CHIPS_PER_BB).toFixed(2))}bb`
+const TYPE_SHORT: Record<HandType, string> = {
+  strong: 'two pair or better',
+  top: 'top pairs and overpairs',
+  pair: 'weaker pairs',
+  draw: 'draws',
+  air: 'no pair',
+}
 
 // ---------- Full hands ----------
 
@@ -484,7 +574,7 @@ export function shuffledDeck(f: PfFile, hands: [number, number], rng: Rng): numb
 }
 
 /** The turn cards (at a turn deal) or river cards (at a river deal) that can come in this hand. */
-function cardsThatCanCome(f: PfFile, st: PfState, hands: [number, number]): number[] {
+export function cardsThatCanCome(f: PfFile, st: PfState, hands: [number, number]): number[] {
   const dead = [...handCards(f, 0, hands[0]), ...handCards(f, 1, hands[1]), ...st.board]
   const all = st.node.tag === 1 ? st.node.cards : Array.from({ length: 52 }, (_, c) => c)
   return all.filter((c) => !dead.includes(c))

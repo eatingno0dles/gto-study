@@ -198,6 +198,37 @@ jobs:
             --content-type application/json --cache-control 'public, max-age=300'
           # Only postflop/v1/<spot>/ is written; nothing else in the bucket is touched.
           echo "Published: $R2_PUBLIC_URL/postflop/v1/$SPOT/index.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      # A small list of which spots have data, so the site can offer new spots as they are solved.
+      # Rebuilt from the bucket on every publish; a failure here never fails the run.
+      - name: Spot manifest
+        if: env.R2_ACCOUNT_ID != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          acct=$(printf '%s' "$R2_ACCOUNT_ID" | tr -d '[:space:]')
+          ep="https://$acct.r2.cloudflarestorage.com"
+          mkdir -p manifest
+          for id in $(python3 -c "import json; print(' '.join(s['id'] for s in json.load(open('engine/postflop/spots.json'))['spots']))"); do
+            aws s3 cp "s3://$R2_BUCKET/postflop/v1/$id/index.json" "manifest/$id.json" --endpoint-url "$ep" --only-show-errors 2>/dev/null || true
+          done
+          python3 - > spots-live.json <<'EOF'
+          import datetime, json, os
+          out = []
+          for s in json.load(open("engine/postflop/spots.json"))["spots"]:
+              path = f"manifest/{s['id']}.json"
+              if not os.path.exists(path):
+                  continue
+              flops = json.load(open(path))["flops"]
+              out.append({
+                  "id": s["id"], "label": s["label"], "flops": len(flops),
+                  "ev": sum(1 for f in flops if "evBytes" in f),
+                  "bytes": sum(f["bytes"] + f.get("evBytes", 0) for f in flops),
+              })
+          print(json.dumps({"version": 1, "generatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "spots": out}))
+          EOF
+          aws s3 cp spots-live.json "s3://$R2_BUCKET/postflop/v1/spots.json" --endpoint-url "$ep" \
+            --content-type application/json --cache-control 'public, max-age=300'
+          python3 -c "import json; d=json.load(open('spots-live.json'))['spots']; print(f'{len(d)} spots with data, {sum(s[\"bytes\"] for s in d) / 1e9:.2f} GB in the library')" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: R2 upload skipped
         if: env.R2_ACCOUNT_ID == ''
         run: echo "R2 secrets are not set; the files are in the postflop-$SPOT artifact only." | tee -a "$GITHUB_STEP_SUMMARY"

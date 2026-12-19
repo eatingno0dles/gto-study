@@ -1,7 +1,7 @@
 import { decompress } from 'fzstd'
 import { cardStr } from '../poker/cards'
 import type { PfDecision, PfFile, PfNode } from './format'
-import { LIBRARY_BASE, loadFlop, type PfFlopRecord } from './load'
+import { LIBRARY_BASE, bustQuery, evKey, loadFlop, type PfFlopRecord } from './load'
 
 // EV sidecar of the postflop library (engine/postflop/FORMAT.md, "EV sidecar"): for every flop and
 // turn decision, the EV of each action for each hand of the acting player. The chunks are put on
@@ -131,7 +131,8 @@ function loadChunk(spot: string, flop: string, name: string, put: (f: PfFile, by
     if (!done) attached.set(f, (done = new Map()))
     let p = done.get(name)
     if (!p) {
-      p = fetchChunk(`${LIBRARY_BASE}/${spot}/ev/${flop}/${name}.zst`).then((bytes) => put(f, bytes))
+      // The EV sidecar's total size from the index busts the week-long cache when the flop is re-solved.
+      p = fetchChunk(`${LIBRARY_BASE}/${spot}/ev/${flop}/${name}.zst${bustQuery(evKey(spot, flop))}`).then((bytes) => put(f, bytes))
       // A failed load is not remembered, so a retry fetches again.
       p.catch(() => done.delete(name))
       done.set(name, p)

@@ -800,6 +800,29 @@ table.data tr.hl td {
   font-weight: 600;
 }
 
+/* ---------- Review ---------- */
+
+.review-missed,
+.review-days {
+  margin: 0;
+  padding-left: 18px;
+}
+.review-missed li,
+.review-days li {
+  margin: 3px 0;
+}
+.review-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-top: 18px;
+}
+.review-banner p {
+  margin: 0;
+}
+
 /* ---------- Study index ---------- */
 
 .track {
@@ -1679,4 +1702,135 @@ a.pillar:hover {
 }
 tr.sel td {
   font-weight: 700;
+}
+
+/* Postflop browser: colour key for the grid coloured by EV. */
+.ev-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+/* ---------- Work it out: the whole-hand walk ---------- */
+.steps .step-street {
+  list-style: none;
+  margin: 8px 0 -2px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.step.step-note {
+  counter-increment: none;
+  padding: 8px 14px;
+  border-style: dashed;
+}
+.step.step-note::before {
+  content: none;
+}
+.line-verdict {
+  margin: 6px 0 0;
+  font-weight: 600;
+}
+.funnel {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.funnel > summary {
+  cursor: pointer;
+}
+.funnel-row {
+  margin-top: 8px;
+}
+.funnel-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.875rem;
+}
+.type-bar {
+  display: flex;
+  height: 9px;
+  margin-top: 3px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.type-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 8px 0 6px;
+}
+.funnel-grid {
+  max-width: 380px;
+  margin-top: 8px;
+}
+.wf {
+  margin-top: 12px;
+}
+.wf-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.wf-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 72px;
+  gap: 4px 10px;
+  align-items: center;
+  padding: 3px 0;
+  font-size: 0.875rem;
+}
+.wf-total {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-weight: 700;
+}
+.wf-track {
+  position: relative;
+  height: 12px;
+}
+.wf-zero {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--muted);
+}
+.wf-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+}
+.wf-bar.up {
+  background: var(--good);
+}
+.wf-bar.down {
+  background: var(--bad);
+}
+.wf-bar.total {
+  background: var(--info);
+}
+.wf-val {
+  text-align: right;
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .wf-row {
+    grid-template-columns: minmax(0, 1fr) 72px;
+  }
+  .wf-label {
+    grid-column: 1 / -1;
+  }
+}
+.calib .data td,
+.calib .data th {
+  font-size: 0.875rem;
 }

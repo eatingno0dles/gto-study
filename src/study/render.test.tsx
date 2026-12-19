@@ -2,6 +2,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { Home } from '../pages/Home'
 import { Practice } from '../pages/Practice'
+import { Review } from '../pages/Review'
 import { Settings } from '../pages/Settings'
 import { Solver } from '../pages/Solver'
 import { StudyIndex } from '../pages/StudyIndex'
@@ -27,5 +28,6 @@ describe('rendering', () => {
     expect(renderToString(<Practice />)).toContain('Practice')
     expect(renderToString(<Solver />)).toContain('Solver')
     expect(renderToString(<Settings />)).toContain('Theme')
+    expect(renderToString(<Review />)).toContain('Pass the quiz at the end of a module')
   })
 })

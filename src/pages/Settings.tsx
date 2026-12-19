@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { resetProgress, updateSettings, useProgress, type Theme } from '../lib/progress'
+import { resetReview } from '../lib/reviewStore'
 import { Cards } from '../ui/cards'
 import { Segmented } from '../ui/controls'
 import { Panel } from '../ui/lesson'
@@ -61,12 +62,13 @@ export function Settings() {
           <div className="btn-row">
             {confirming ? (
               <>
-                <span>Delete {attempts} recorded quiz attempts?</span>
+                <span>Delete {attempts} recorded quiz attempts and the review schedule?</span>
                 <button
                   className="btn"
                   style={{ borderColor: 'var(--bad)', color: 'var(--bad)' }}
                   onClick={() => {
                     resetProgress()
+                    resetReview()
                     setConfirming(false)
                   }}
                 >

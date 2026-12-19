@@ -1,6 +1,7 @@
 import { moduleStatus, useProgress, type ModuleStatus } from '../lib/progress'
 import { Link } from '../lib/router'
 import { MODULES, READY_IDS } from '../study/curriculum'
+import { ReviewBanner } from './Review'
 import { TRACKS, type StudyModule, type Track } from '../study/types'
 
 const STATUS_TAG: Record<ModuleStatus, { text: string; cls: string }> = {
@@ -19,6 +20,7 @@ export function StudyIndex() {
         Fifteen modules in three tracks. Each module ends with a ten-question quiz: pass it to unlock the next, and pass
         it again on another day to mark it mastered.
       </p>
+      <ReviewBanner />
       {(Object.keys(TRACKS) as Track[]).map((t) => (
         <section className="track" key={t}>
           <div className="track-head">

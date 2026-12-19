@@ -4,10 +4,13 @@ import { HAND_CLASSES } from '../poker/range'
 import { loadSolution } from '../preflop/data'
 import { StrategyGrid } from '../preflop/StrategyGrid'
 import { Cards } from '../ui/cards'
+import { Segmented, Slider } from '../ui/controls'
 import { Panel } from '../ui/lesson'
-import type { PfFile, PfRiverDeal, RiverInfo } from './format'
+import { flopDecisions, hasEv, loadFlopEv, loadTurnEv, turnDecisions } from './ev'
+import type { PfAction, PfDecision, PfFile, PfRiverDeal, RiverInfo } from './format'
 import {
   advance,
+  classEv,
   comboDetail,
   flopClassName,
   fmtChips,
@@ -19,7 +22,7 @@ import {
   playerRange,
   type PfState,
 } from './game'
-import { PF_SPOTS, describeLoadError, isCustomSpot, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
+import { MORE_SPOTS, PF_SPOTS, describeLoadError, isCustomSpot, isKnownSpot, liveSpots, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { CustomFlopPanel } from './CustomSolve'
 import { PostflopTable } from './PostflopTable'
 import { checkSizes, decodeRiverTree, graftRiver, graftSubgame, riverInputs, riverSettings, solvedRiver, subgameInputs, type RiverSettings } from './river'
@@ -62,9 +65,42 @@ const boardText = (flop: string) =>
 
 type Load<T> = { state: 'loading' } | { state: 'error'; message: string } | { state: 'ready'; data: T }
 
+// "Guess first": estimate how often the range takes its most aggressive option before seeing it.
+const GUESS_KEY = 'gto-study/solver/guess-first'
+
+function readGuessFirst(): boolean {
+  try {
+    return localStorage.getItem(GUESS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function saveGuessFirst(on: boolean) {
+  try {
+    localStorage.setItem(GUESS_KEY, on ? '1' : '0')
+  } catch {
+    // Storage can be unavailable (private windows); the choice then lasts for the page only.
+  }
+}
+
+/** Puts EVs loaded onto one decoded copy of a flop onto another copy of the same tree. */
+function copyEv(from: PfDecision[], to: PfDecision[]) {
+  if (from.length !== to.length) return
+  from.forEach((n, i) => {
+    if (n.actionEv) to[i].actionEv = n.actionEv
+  })
+}
+
+/** The turn card of a line, if it has reached the turn. */
+const turnCardOf = (st: PfState | null) => {
+  const s = st?.steps.find((x) => x.kind === 'card')
+  return s?.kind === 'card' ? s.card : null
+}
+
 export function PostflopBrowser() {
   const [initial] = useState(readUrl)
-  const [spot, setSpot] = useState(PF_SPOTS.some((s) => s.id === initial.pf) || isCustomSpot(initial.pf) ? initial.pf : PF_SPOTS[0].id)
+  const [spot, setSpot] = useState(isKnownSpot(initial.pf) || isCustomSpot(initial.pf) ? initial.pf : PF_SPOTS[0].id)
   const [index, setIndex] = useState<Load<PfIndex>>({ state: 'loading' })
   const [weights, setWeights] = useState<[number[], number[]] | null>(null)
   const [flop, setFlop] = useState<string | null>(initial.f)
@@ -211,13 +247,47 @@ export function PostflopBrowser() {
 }
 
 function SpotPicker({ spot, onChange }: { spot: string; onChange: (id: string) => void }) {
+  const [more, setMore] = useState<typeof MORE_SPOTS>([])
+  useEffect(() => {
+    let on = true
+    void liveSpots().then((m) => on && setMore(m))
+    return () => {
+      on = false
+    }
+  }, [])
+  // A spot opened from a link shows in the list even before the list of solved spots arrives.
+  const listed = more.some((s) => s.id === spot) ? more : [...MORE_SPOTS.filter((s) => s.id === spot), ...more]
+  const groups = [...new Set(listed.map((s) => s.group))]
   return (
-    <div className="segmented" role="group" aria-label="Postflop spot" style={{ alignSelf: 'flex-start' }}>
-      {PF_SPOTS.map((s) => (
-        <button key={s.id} aria-pressed={s.id === spot} onClick={() => onChange(s.id)}>
-          {s.label}
-        </button>
-      ))}
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+      <div className="segmented" role="group" aria-label="Postflop spot" style={{ alignSelf: 'flex-start' }}>
+        {PF_SPOTS.map((s) => (
+          <button key={s.id} aria-pressed={s.id === spot} onClick={() => onChange(s.id)}>
+            {s.label}
+          </button>
+        ))}
+      </div>
+      {listed.length > 0 && (
+        <select
+          aria-label="More spots"
+          value={listed.some((s) => s.id === spot) ? spot : ''}
+          onChange={(e) => e.target.value && onChange(e.target.value)}
+          style={{ width: 'auto', maxWidth: '100%' }}
+        >
+          <option value="">More spots ({listed.length})…</option>
+          {groups.map((g) => (
+            <optgroup key={g} label={g}>
+              {listed
+                .filter((s) => s.group === g)
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </select>
+      )}
     </div>
   )
 }
@@ -270,6 +340,7 @@ function FlopPicker({
                 {list.map((f) => (
                   <option key={f.flop} value={f.flop}>
                     {boardText(f.flop)}
+                    {hasEv(f) ? ' · EV' : ''}
                   </option>
                 ))}
               </optgroup>
@@ -406,6 +477,49 @@ function FlopView({
     if (street === 'turn' || street === 'river') warmSolver()
   }, [street])
 
+  // Guess first: the guesses made at each point of the line (by line), which reveal that point.
+  const [guessFirst, setGuessFirst] = useState(readGuessFirst)
+  const [guesses, setGuesses] = useState<Map<string, number>>(() => new Map())
+  const [gridMode, setGridMode] = useState<GridMode>('strategy')
+
+  // Per-hand EVs, for flops whose library record has them: the flop decisions load with the flop,
+  // each turn's when that turn card is dealt. Loading never blocks the view, and a failure only
+  // means no EVs are shown. `evVersion` re-renders once a chunk has landed on the tree.
+  const [evVersion, setEvVersion] = useState(0)
+  const evSpot = record && hasEv(record) ? spot.id : null
+  const evFlop = record?.flop ?? null
+  const loaded = file.state === 'ready' ? file.data : null
+  useEffect(() => {
+    if (!evSpot || !evFlop || !loaded) return
+    let live = true
+    loadFlopEv(evSpot, evFlop).then(
+      (g) => {
+        // The flop cache may have decoded the file again; the EVs belong on the copy shown here.
+        if (g !== loaded) copyEv(flopDecisions(g), flopDecisions(loaded))
+        if (live) setEvVersion((v) => v + 1)
+      },
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [evSpot, evFlop, loaded])
+  const turnCard = turnCardOf(st)
+  useEffect(() => {
+    if (!evSpot || !evFlop || !loaded || turnCard === null) return
+    let live = true
+    loadTurnEv(evSpot, evFlop, turnCard).then(
+      (g) => {
+        if (g !== loaded) copyEv(turnDecisions(g, turnCard), turnDecisions(loaded, turnCard))
+        if (live) setEvVersion((v) => v + 1)
+      },
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [evSpot, evFlop, loaded, turnCard])
+
   if (!record) return <p className="bad">This flop is not in the library.</p>
   if (file.state === 'loading')
     return (
@@ -442,6 +556,9 @@ function FlopView({
     // Replay the first n steps.
     setSt(followLine(f, lineTokens(st).slice(0, n)))
   }
+  const lineKey = lineTokens(st).join('-')
+  const guessed = guesses.get(lineKey)
+  const hideFreq = guessFirst && st.node.tag === 0 && guessed === undefined
 
   return (
     <div className="stack" style={{ gap: 12 }} data-testid="pf-view">
@@ -454,6 +571,7 @@ function FlopView({
         onViewing={setViewing}
         onStep={setSt}
         go={go}
+        hideFreq={hideFreq}
         info={
           inCustom
             ? `Turn solved in your browser with your sizes: ${custom!.info.exploitabilityPctPot.toFixed(2)}% of the pot after ${custom!.info.iterations} iterations, ${(custom!.info.ms / 1000).toFixed(1)} s`
@@ -490,6 +608,18 @@ function FlopView({
           }}
         />
       )}
+      <label className="btn-row small" style={{ cursor: 'pointer', gap: 6 }}>
+        <input
+          type="checkbox"
+          checked={guessFirst}
+          onChange={(e) => {
+            setGuessFirst(e.target.checked)
+            saveGuessFirst(e.target.checked)
+          }}
+        />
+        <span>Guess first</span>
+        <span className="muted">· estimate how often the player bets or raises before the strategy is shown</span>
+      </label>
       {viewing !== null && !(st.node.tag === 0 && st.node.player === viewing) ? (
         <PfRangeView
           f={f}
@@ -508,6 +638,10 @@ function FlopView({
         players={players}
         weights={weights}
         settings={settings}
+        guess={guessFirst ? { value: guessed, onGuess: (v) => setGuesses(new Map(guesses).set(lineKey, v)) } : undefined}
+        gridMode={gridMode}
+        onGridMode={setGridMode}
+        evVersion={evVersion}
         autoRiver={pendingRiver}
         onStep={setSt}
         onRiverReady={() => {
@@ -537,6 +671,7 @@ export function TreeHeader({
   go,
   info,
   minSteps = 0,
+  hideFreq = false,
 }: {
   f: PfFile
   st: PfState
@@ -549,6 +684,8 @@ export function TreeHeader({
   /** How the current tree was solved (river solves describe themselves). */
   info: string
   minSteps?: number
+  /** Leave the frequencies off the action buttons (while a guess is pending). */
+  hideFreq?: boolean
 }) {
   const [bottom, setBottom] = useState(players[0])
   const streetName = (i: number) => (st.steps.slice(0, i).some((x) => x.kind === 'card') ? 'River' : 'Turn')
@@ -562,7 +699,7 @@ export function TreeHeader({
         viewing={viewing}
         onSeat={(p) => onViewing(st.node.tag === 0 && st.node.player === p ? null : viewing === p ? null : p)}
       />
-      <TableActions f={f} st={st} players={players} weights={weights} onStep={onStep} />
+      <TableActions f={f} st={st} players={players} weights={weights} onStep={onStep} hideFreq={hideFreq} />
       <div className="btn-row small muted" style={{ justifyContent: 'center' }}>
         <span>Tap a seat to see that player’s range. Seat at the bottom:</span>
         <select className="field" style={{ width: 80 }} value={bottom} onChange={(e) => setBottom(e.target.value)} aria-label="Seat at the bottom">
@@ -629,12 +766,14 @@ function TableActions({
   players,
   weights,
   onStep,
+  hideFreq,
 }: {
   f: PfFile
   st: PfState
   players: [string, string]
   weights: [number[], number[]]
   onStep: (s: PfState) => void
+  hideFreq: boolean
 }) {
   const node = st.node
   const g = useMemo(() => (node.tag === 0 ? gridView(f, st, weights[node.player]) : null), [f, st, node, weights])
@@ -654,7 +793,8 @@ function TableActions({
             disabled={!next}
             onClick={() => next && onStep(next)}
           >
-            {players[node.player]} {label.toLowerCase()} · {pct(g.totals[i], 0)}
+            {players[node.player]} {label.toLowerCase()}
+            {hideFreq ? '' : ` · ${pct(g.totals[i], 0)}`}
           </button>
         )
       })}
@@ -725,6 +865,10 @@ export function NodeView({
   onStep,
   onRiverReady,
   onBack,
+  guess,
+  gridMode = 'strategy',
+  onGridMode,
+  evVersion = 0,
 }: {
   f: PfFile
   st: PfState
@@ -735,12 +879,25 @@ export function NodeView({
   onStep: (s: PfState) => void
   onRiverReady: () => void
   onBack: () => void
+  /** Guess first is on: the guess made here, if any (the strategy stays hidden until there is one). */
+  guess?: { value: number | undefined; onGuess: (v: number) => void }
+  /** Colour the grid by strategy or, where the node has EVs, by each hand's EV. */
+  gridMode?: GridMode
+  onGridMode?: (m: GridMode) => void
+  /** Bumped when EVs arrive on the tree, which is changed in place. */
+  evVersion?: number
 }) {
   const node = st.node
   const [selected, setSelected] = useState<number | null>(null)
   const [hover, setHover] = useState<number | null>(null)
   const [only, setOnly] = useState<number | null>(null)
   const grid = useMemo(() => (node.tag === 0 ? gridView(f, st, weights[node.player]) : null), [f, st, node, weights])
+  const evs = useMemo(
+    () => (node.tag === 0 ? classEv(f, st, weights[node.player]) : null),
+    // evVersion: the EVs are attached to the node in place.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [f, st, node, weights, evVersion],
+  )
 
   if (node.tag === 3) {
     const last = st.steps[st.steps.length - 1]
@@ -826,28 +983,84 @@ export function NodeView({
     return step?.kind === 'action' ? step.label : a.kind
   })
 
+  const hidden = !!guess && guess.value === undefined
+  const potNow = st.pot + st.invested[0] + st.invested[1]
+  const evView = !hidden && gridMode === 'ev' && evs ? evGrid(evs, potNow) : null
+  const heading = (
+    <div>
+      <strong>{players[p]}</strong> to act on the {st.street}
+      {toCall > 0 ? ` · ${fmtChips(toCall)} to call` : ''}
+      <span className="muted small"> · {g.combos.toFixed(0)} combos in range</span>
+    </div>
+  )
+  const aggr = aggressiveGroup(node.actions, players[p], toCall > 0)
+  const share = aggr.actions.reduce((sum, i) => sum + g.totals[i], 0)
+
   return (
     <div className="solver-layout">
       <div className="stack" style={{ gap: 10 }}>
-        <div>
-          <strong>{players[p]}</strong> to act on the {st.street}
-          {toCall > 0 ? ` · ${fmtChips(toCall)} to call` : ''}
-          <span className="muted small"> · {g.combos.toFixed(0)} combos in range</span>
-        </div>
-        <StrategyGrid
-          strategy={g.strategy}
-          colours={colours}
-          order={order}
-          reach={g.reach}
-          rangeHeight
-          only={only}
-          selected={selected}
-          onSelect={(i) => setSelected(i === selected ? null : i)}
-          onHover={setHover}
-          label={`${players[p]} strategy`}
-        />
+        {evs && onGridMode && !hidden ? (
+          <div className="btn-row" style={{ justifyContent: 'space-between' }}>
+            {heading}
+            <Segmented<GridMode>
+              label="Colour the grid by"
+              value={gridMode}
+              onChange={onGridMode}
+              options={[
+                { value: 'strategy', label: 'Strategy' },
+                { value: 'ev', label: 'EV' },
+              ]}
+            />
+          </div>
+        ) : (
+          heading
+        )}
+        {hidden ? (
+          <StrategyGrid
+            strategy={g.reach.map(() => [1])}
+            colours={['var(--info)']}
+            order={[0]}
+            reach={g.reach}
+            rangeHeight
+            label={`${players[p]} range`}
+          />
+        ) : evView ? (
+          <>
+            <StrategyGrid
+              strategy={evView.strategy}
+              colours={EV_COLOURS}
+              order={EV_ORDER}
+              reach={g.reach}
+              rangeHeight
+              selected={selected}
+              onSelect={(i) => setSelected(i === selected ? null : i)}
+              onHover={setHover}
+              label={`${players[p]} EV by hand`}
+            />
+            <EvLegend labels={evView.labels} value={detail !== null ? evs![detail] : null} name={detail !== null ? HAND_CLASSES[detail].name : null} />
+          </>
+        ) : (
+          <StrategyGrid
+            strategy={g.strategy}
+            colours={colours}
+            order={order}
+            reach={g.reach}
+            rangeHeight
+            only={only}
+            selected={selected}
+            onSelect={(i) => setSelected(i === selected ? null : i)}
+            onHover={setHover}
+            label={`${players[p]} strategy`}
+          />
+        )}
       </div>
+      {hidden ? (
+        <div className="stack" style={{ gap: 12 }}>
+          <GuessPanel question={aggr.question} onGuess={guess.onGuess} />
+        </div>
+      ) : (
       <div className="stack" style={{ gap: 12 }}>
+        {guess?.value !== undefined && <GuessResult guess={guess.value} actual={share} verb={aggr.verb} />}
         <Panel title="Actions" tag={<span className="tag">{players[p]}</span>}>
           <div className="stack" style={{ gap: 6 }}>
             {node.actions.map((_, i) => (
@@ -881,6 +1094,110 @@ export function NodeView({
           </div>
         </Panel>
         <ComboPanel f={f} st={st} weights={weights[p]} cls={detail} colours={colours} labels={labels} />
+      </div>
+      )}
+    </div>
+  )
+}
+
+type GridMode = 'strategy' | 'ev'
+
+/**
+ * The option group a guess is about: every bet or raise size together (all-in included), or
+ * calling when the player can only call or fold.
+ */
+function aggressiveGroup(actions: readonly PfAction[], player: string, facingBet: boolean) {
+  let idx = actions.map((a, i) => ({ a, i })).filter((x) => x.a.kind === 'bet' || x.a.kind === 'raise' || x.a.kind === 'allin')
+  let verb: string
+  if (!idx.length) {
+    idx = actions.map((a, i) => ({ a, i })).filter((x) => x.a.kind === 'call' || x.a.kind === 'check')
+    verb = facingBet ? 'call' : 'check'
+  } else if (idx.every((x) => x.a.kind === 'allin')) verb = 'go all-in'
+  else verb = facingBet ? 'raise' : 'bet'
+  const many = idx.length > 1
+  return {
+    actions: idx.map((x) => x.i),
+    verb,
+    question: `How often does ${player} ${verb} here${many ? ' (any size)' : ''}?`,
+  }
+}
+
+/** "bet" → "bets", "go all-in" → "goes all-in". */
+const thirdPerson = (verb: string) => (verb.startsWith('go ') ? `goes ${verb.slice(3)}` : `${verb}s`)
+
+function GuessPanel({ question, onGuess }: { question: string; onGuess: (v: number) => void }) {
+  const [value, setValue] = useState(50)
+  return (
+    <Panel title="Guess first" tag={<span className="tag">Strategy hidden</span>}>
+      <p style={{ marginTop: 0 }}>{question}</p>
+      <Slider label="Your estimate" value={value} min={0} max={100} format={(v) => `${v}%`} onChange={setValue} />
+      <div className="btn-row" style={{ marginTop: 10 }}>
+        <button className="btn btn-primary btn-sm" onClick={() => onGuess(value)}>
+          Reveal
+        </button>
+      </div>
+      <p className="muted small" style={{ marginBottom: 0 }}>
+        Think about who has the stronger range on this board, and how many strong hands and draws each side holds.
+      </p>
+    </Panel>
+  )
+}
+
+function GuessResult({ guess, actual, verb }: { guess: number; actual: number; verb: string }) {
+  const real = Math.round(actual * 100)
+  const off = guess - real
+  const ok = Math.abs(off) <= 10
+  return (
+    <div className={`q-feedback ${ok ? 'ok' : 'no'}`} role="status" style={{ marginTop: 0 }}>
+      <div className={`q-verdict ${ok ? 'good' : 'bad'}`}>{Math.abs(off) <= 5 ? 'Right' : ok ? 'Close' : 'Not quite'}</div>
+      <p style={{ margin: '4px 0 0' }}>
+        You said {guess}%, the range {thirdPerson(verb)} {real}%
+        {off === 0 ? ': spot on.' : `: ${Math.abs(off)} point${Math.abs(off) === 1 ? '' : 's'} ${off > 0 ? 'high' : 'low'}.`}
+      </p>
+    </div>
+  )
+}
+
+// EV view: each hand class coloured by its EV as a share of the pot at this decision.
+const EV_STEPS = [0, 0.25, 0.5, 0.75, 1, 1.5]
+const EV_COLOURS = [
+  'color-mix(in srgb, var(--bad) 75%, var(--surface-2))',
+  ...[22, 38, 54, 70, 85, 100].map((x) => `color-mix(in srgb, var(--good) ${x}%, var(--surface-2))`),
+]
+const EV_ORDER = EV_COLOURS.map((_, i) => i)
+
+function evGrid(evs: number[], pot: number) {
+  const edges = EV_STEPS.map((x) => x * pot)
+  const bucket = (v: number) => {
+    let b = 0
+    while (b < edges.length && v >= edges[b]) b++
+    return b
+  }
+  const bb = (chips: number) => fmtChips(chips).replace('bb', '')
+  const labels = EV_COLOURS.map((_, b) =>
+    b === 0 ? 'below 0' : b === edges.length ? `${bb(edges[b - 1])}+` : `${bb(edges[b - 1])}–${bb(edges[b])}`,
+  )
+  return {
+    strategy: evs.map((v) => EV_COLOURS.map((_, b) => (!Number.isNaN(v) && bucket(v) === b ? 1 : 0))),
+    labels,
+  }
+}
+
+function EvLegend({ labels, value, name }: { labels: string[]; value: number | null; name: string | null }) {
+  return (
+    <div className="small">
+      <div className="ev-legend" aria-label="EV colours, in big blinds">
+        {labels.map((l, i) => (
+          <span key={i}>
+            <span className="swatch" style={{ background: EV_COLOURS[i] }} /> {l}
+          </span>
+        ))}
+        <span className="muted">bb</span>
+      </div>
+      <div className="muted" style={{ minHeight: '1.5em' }}>
+        {name && value !== null && !Number.isNaN(value)
+          ? `${name}: ${evText(value)} on average, playing its strategy here`
+          : 'Each hand’s EV if it plays the strategy: chips won from this decision on, minus chips put in from here.'}
       </div>
     </div>
   )
@@ -1199,7 +1516,7 @@ function ComboPanel({
                       .sort((x, y) => y.m - x.m)
                       .map((x) => `${x.l.split(' (')[0]} ${pct(x.m, 0)}`)
                       .join(' · ')}
-                    {c.equity !== undefined && !Number.isNaN(c.equity) && (
+                    {c.equity !== undefined && !Number.isNaN(c.equity) ? (
                       <span className="combo-ev">
                         Equity {pct(c.equity, 0)}
                         {c.ev &&
@@ -1209,6 +1526,19 @@ function ComboPanel({
                             .map((x) => `${x.l.toLowerCase()} ${evText(x.v)}`)
                             .join(', ')}`}
                       </span>
+                    ) : (
+                      // Flop and turn: the library's EVs, without equity.
+                      c.ev &&
+                      c.ev.some((v) => !Number.isNaN(v)) && (
+                        <span className="combo-ev">
+                          EV{' '}
+                          {labels
+                            .map((l, i) => ({ l: l.split(' (')[0], v: c.ev![i] }))
+                            .filter((x) => !Number.isNaN(x.v))
+                            .map((x) => `${x.l.toLowerCase()} ${evText(x.v)}`)
+                            .join(', ')}
+                        </span>
+                      )
                     )}
                   </span>
                 </>
@@ -1262,6 +1592,14 @@ function LibraryInfo({ index }: { index: PfIndex }) {
           On the river, hand detail also shows each combo’s equity and the EV of each action: the chips it expects to
           collect from the pot from that point, minus any it still puts in. Folding is 0.
         </li>
+        {index.flops.some(hasEv) && (
+          <li>
+            Flops marked “EV” in the list also carry the solver’s EV of every action for every hand on the flop and turn
+            ({index.flops.filter(hasEv).length} of {index.flops.length} so far). Hand detail shows them in big blinds, and
+            the grid can be coloured by each hand’s EV. EV here means chips won from this decision on, minus chips put in
+            from here; folding is 0.
+          </li>
+        )}
       </ul>
     </details>
   )
