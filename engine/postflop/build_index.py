@@ -4,7 +4,8 @@
   build_index.py --dir out/postflop/ID --spot-meta out/postflop/ID.meta.json [--merge previous-index.json]
 
 --merge keeps flops from an earlier run (for example the index already in R2) that this run did
-not solve; entries from this run replace older ones for the same flop. Standard library only.
+not solve; entries from this run replace older ones for the same flop (whole entries, so a flop
+re-solved without an EV sidecar loses its old evBytes/evUnit). Standard library only.
 """
 
 import argparse
@@ -55,7 +56,7 @@ def main():
             "chipsPerBb": 10,
         }
         sel = by_flop.get(r["flop"], {})
-        entries[r["flop"]] = {
+        entry = entries[r["flop"]] = {
             "flop": r["flop"],
             "file": r["file"],
             "bytes": r["export"]["bytes"],
@@ -74,6 +75,10 @@ def main():
             "equity": r["equity"],
             "root": r["root"],
         }
+        if "evBytes" in r:
+            # EV sidecar: postflop/v1/<spot>/ev/<flop>/{flop,<card>}.zst (FORMAT.md)
+            entry["evBytes"] = r["evBytes"]
+            entry["evUnit"] = r["evUnit"]
 
     failed = [json.loads(p.read_text()) for p in sorted(d.glob("*.failed.json"))]
     order = {f["flop"]: f["index"] for f in flopset["selected"]}
@@ -96,7 +101,12 @@ def main():
     }
     (d / "index.json").write_text(json.dumps(index, indent=1) + "\n")
     total = sum(f["bytes"] for f in flops)
-    print(f"index.json: {len(flops)} flops, {total / 1e6:.1f} MB, {len(failed)} failed in this run")
+    ev_total = sum(f.get("evBytes", 0) for f in flops)
+    ev_count = sum(1 for f in flops if "evBytes" in f)
+    print(
+        f"index.json: {len(flops)} flops, {total / 1e6:.1f} MB, EV sidecars for {ev_count} ({ev_total / 1e6:.1f} MB), "
+        f"{len(failed)} failed in this run"
+    )
 
 
 if __name__ == "__main__":

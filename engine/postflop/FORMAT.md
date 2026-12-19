@@ -1,7 +1,8 @@
 # Postflop library format, version 1
 
-One solved flop is one file, `<flop>.bin.zst`. Each spot also has a manifest, `index.json`. Both are
-published under `postflop/v1/<spot-id>/` (in R2, and in the workflow artifact).
+One solved flop is one file, `<flop>.bin.zst`, plus an optional EV sidecar, the directory
+`ev/<flop>/`. Each spot also has a manifest, `index.json`. All are published under
+`postflop/v1/<spot-id>/` (in R2, and in the workflow artifact).
 
 `validate.mjs` is the reference decoder; `solver-cli/src/library.rs` is the writer.
 
@@ -94,16 +95,86 @@ After an all-in and call on the flop, the turn deal is followed directly by rive
       "compressed": false,           // true if the solve used 16-bit storage
       "solveS": 0, "wallS": 0, "peakRssBytes": 0,
       "ev": [0, 0], "equity": [0, 0],   // range averages, chips and fraction; OOP, IP
-      "root": { "player": 0, "actions": ["Check", "Bet 18", "Bet 41"], "frequencies": [0, 0, 0] }
+      "root": { "player": 0, "actions": ["Check", "Bet 18", "Bet 41"], "frequencies": [0, 0, 0] },
+      "evBytes": 0, "evUnit": 0.1    // EV sidecar: total compressed bytes of ev/<flop>/, chips per
+                                     // step; both absent when the flop has no sidecar
     }
   ],
   "failed": [ { "flop": "…", "exitCode": 1 } ]   // flops that failed in the run that wrote this index
 }
 ```
 
+`ev` is postflop-solver's range average at the flop root: the average over the player's hands,
+weighted by each hand's preflop weight times the opponent's preflop weight on hands that do not
+share a card with it, of the hand's EV as defined in "EV sidecar" below. The two players' `ev` add
+up to the starting pot (the game is zero-sum from there).
+
 `flops.json` (committed next to this file) also maps each of the 1,755 strategically distinct flops
 to the selected flop that represents it (`represents`), so the site can pick the closest solved flop
 for any board.
+
+## EV sidecar
+
+For every flop and turn decision node, the EV of each action for each hand of the acting player.
+It is split so that a reader only downloads what one line needs:
+
+```
+ev/<flop>/flop.zst     every flop decision (those under no turn deal)
+ev/<flop>/<card>.zst   for each of the 49 turn cards (named like `Ah`, `Tc`): every decision under
+                       that card's child of every turn deal
+```
+
+Within a chunk, the nodes are in the main file's depth-first order (the order their tag bytes
+appear in `<flop>.bin.zst`). No node ids are stored: a reader walks the decoded tree in that order,
+counts decision nodes, and takes each node's table in turn.
+
+Each chunk is zstd-compressed (level 19). Decompressed:
+
+| Offset | Field | Type | Meaning |
+| --- | --- | --- | --- |
+| 0 | magic | 4 bytes | `GTOE` |
+| 4 | version | u8 | `1` |
+| 5 | kind | u8 | 0 = flop chunk, 1 = turn chunk |
+| 6 | card | u8 | the turn card; 255 for the flop chunk |
+| 7 | reserved | u8 | 0 (keeps the fields below aligned) |
+| 8 | unit | f32 | chips per integer step (0.2 in the library) |
+| 12 | count | u32 | number of decision nodes in the chunk |
+| 16 | low bytes | `N` × u8 | the low byte of every value |
+| 16 + N | high bytes | `N` × u8 | the high byte of every value |
+
+The values are signed 16-bit integers stored as two byte planes (all low bytes, then all high
+bytes; value `i` is `int16(low[i] | high[i] << 8)`), which compresses about 15% better than
+interleaved pairs. `N` is the sum over the chunk's nodes of `k × n` (actions × the acting player's
+hand-list length); each node's table is action-major like its strategy table, so the EV of action
+`a` with hand `h` is `value[offset + a * n + h] × unit` chips. `-32768` means no EV: the hand
+collides with the board (the flop, plus the turn card in a turn chunk), or the opponent's range
+cannot be at the node (it reaches the node with zero weight against this hand), so the EV is
+undefined. A hand either has an EV for every action or for none. Hands the acting player
+itself never brings to the node still have EVs (the trainer lets a user deviate).
+
+**What the EV is.** The chips the acting player wins from this decision on (their share of the
+final pot) minus the chips they put in from this decision on, assuming both players follow the
+solved strategies afterwards. Chips put in before the decision, including the preflop pot, are
+sunk and do not count. So:
+
+- folding is exactly 0 at every node;
+- the EV of a hand at a node is the strategy-weighted sum of its action EVs;
+- at the flop root nothing is sunk on the flop yet, so the range average of that hand EV (weighted
+  as for `ev` above) is the index's `ev` for OOP; for IP, the same holds for its EVs one node down,
+  weighted by how often OOP takes each root action against each IP hand.
+
+This is the convention of postflop-solver's `expected_values_detail` (and of the browser's river
+re-solves, `engine/river-wasm`): its EV is the player's payoff relative to the start of the game
+(where each player is counted as having put in half the starting pot) plus half the starting pot
+plus the player's bets on the flop and turn so far. The writer reads the solver's stored
+counterfactual values and applies that conversion itself, so hands with zero reach of their own
+get EVs too (`expected_values_detail` returns 0 for them); for every hand that does reach, it
+checks its numbers against `expected_values_detail` and stops the export if they differ by more
+than 0.05 chips. With `unit` 0.2, values are rounded to the nearest 0.2 chip (0.02bb), which is finer than the solve itself (0.3% of the pot).
+
+Sizes: on a three-bet pot flop (`3bp-sb-btn`, AsKh7d) the 50 chunks are 2.37 MB against a 0.95 MB
+strategy file (2.5×): the flop chunk is 16 KB and each turn chunk 41–52 KB, so a hand played to
+the river downloads about 70 KB of EVs.
 
 ## Versioning
 

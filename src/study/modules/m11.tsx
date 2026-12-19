@@ -142,8 +142,8 @@ const valueBetQ: QuestionGenerator = (rng) => {
     explain: (
       <>
         When called you win {worse} ÷ {better + worse} = <strong>{p0(worse / (better + worse))}</strong> of the time. A value bet needs to
-        win more than half the time it is called; folds do not matter, because the hands that fold would have lost (or won) the same
-        pot anyway.
+        win more than half the time it is called. Worse hands that fold do not matter: you would have won the same pot from them at
+        showdown anyway.
       </>
     ),
   }
@@ -341,8 +341,9 @@ export function Lesson() {
 
       <Section title="The value threshold">
         <p>
-          A value bet must win more than half the time it is <em>called</em>. The hands that fold do not matter: they would have lost
-          (or won) the same pot without the bet.
+          A value bet must win more than half the time it is <em>called</em> (assuming you are not raised off the hand). Worse hands
+          that fold do not matter: you would have won the same pot from them at showdown without the bet. Making a better hand fold
+          is a different job, and it belongs to bluffs.
         </p>
         <Formula>value bet if: worse hands that call &gt; better hands that call</Formula>
         <p>

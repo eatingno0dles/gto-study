@@ -2,7 +2,7 @@ name: Custom flop solve
 
 # One flop solved on request with the user's own bet sizes, from the ranges of one of the library
 # spots. Started by the solve-request Worker (engine/solve-request) or by hand. Results go to
-# R2 at postflop/v1/custom/<id>/ in the library format, with a status.json the site polls:
+# R2 at postflop/v1/custom/<id>/ in the library format (with the EV sidecar), with a status.json the site polls:
 # queued (written by the Worker) -> running -> done | failed.
 
 on:
@@ -118,8 +118,10 @@ jobs:
           acct=$(printf '%s' "$R2_ACCOUNT_ID" | tr -d '[:space:]')
           ep="https://$acct.r2.cloudflarestorage.com"
           dest="s3://$R2_BUCKET/postflop/v1/custom/$ID"
+          # The flop file and its EV sidecar chunks (ev/<flop>/<flop|card>.zst).
           aws s3 cp "engine/out/custom/$ID" "$dest" --recursive --endpoint-url "$ep" \
-            --exclude '*' --include '*.bin.zst' --content-type application/octet-stream --cache-control 'public, max-age=604800'
+            --exclude '*' --include '*.bin.zst' --include 'ev/*/*.zst' \
+            --content-type application/octet-stream --cache-control 'public, max-age=604800'
           aws s3 cp "engine/out/custom/$ID/index.json" "$dest/index.json" --endpoint-url "$ep" \
             --content-type application/json --cache-control 'public, max-age=300'
           bash status.sh done

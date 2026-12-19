@@ -427,8 +427,9 @@ export function Lesson() {
 
       <Section title="Short stacks: push or fold">
         <p>
-          Below about 15–20bb, a normal raise commits too much of the stack to play postflop well. The simplest strong strategy is to shove
-          or fold. Heads-up (small blind against big blind) it can be solved exactly, counting chips:
+          With a very short stack, a normal raise commits too much of it to play postflop well. At about 10–12bb and below, shoving or
+          folding is close to the best you can do; up to 15–20bb solvers still mix in small raises, but shove-or-fold remains a simple
+          strategy that gives up little. Heads-up (small blind against big blind) it can be solved exactly, counting chips:
         </p>
         <PushFoldChart />
         <ul>

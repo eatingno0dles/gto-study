@@ -81,6 +81,195 @@
       "tree": "lean",
       "targetPctPot": 0.3,
       "maxIterations": 1000
+    },
+    {
+      "id": "3bp-sb-co",
+      "label": "CO opens 2.5bb, SB 3-bets to 10bb, CO calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/R2.5/F/R10/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "srp-hj-sb",
+      "label": "HJ opens 2.5bb, SB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/R2.5/F/F/C/F",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-bb-co",
+      "label": "CO opens 2.5bb, BB 3-bets to 10bb, CO calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/R2.5/F/F/R10/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "srp-utg-sb",
+      "label": "UTG opens 2.5bb, SB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "R2.5/F/F/F/C/F",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "srp-btn-sb",
+      "label": "BTN opens 2.5bb, SB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/R2.5/C/F",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "srp-co-sb",
+      "label": "CO opens 2.5bb, SB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/R2.5/F/C/F",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-co-hj",
+      "label": "HJ opens 2.5bb, CO 3-bets to 7.5bb, HJ calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/R2.5/R7.5/F/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-btn-hj",
+      "label": "HJ opens 2.5bb, BTN 3-bets to 7.5bb, HJ calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/R2.5/F/R7.5/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-sb-hj",
+      "label": "HJ opens 2.5bb, SB 3-bets to 10bb, HJ calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/R2.5/F/F/R10/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-btn-utg",
+      "label": "UTG opens 2.5bb, BTN 3-bets to 7.5bb, UTG calls",
+      "preflop": "6max-100bb-nl",
+      "line": "R2.5/F/F/R7.5/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-co-utg",
+      "label": "UTG opens 2.5bb, CO 3-bets to 7.5bb, UTG calls",
+      "preflop": "6max-100bb-nl",
+      "line": "R2.5/F/R7.5/F/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-hj-utg",
+      "label": "UTG opens 2.5bb, HJ 3-bets to 7.5bb, UTG calls",
+      "preflop": "6max-100bb-nl",
+      "line": "R2.5/R7.5/F/F/F/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-sb-utg",
+      "label": "UTG opens 2.5bb, SB 3-bets to 10bb, UTG calls",
+      "preflop": "6max-100bb-nl",
+      "line": "R2.5/F/F/F/R10/F/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-bb-hj",
+      "label": "HJ opens 2.5bb, BB 3-bets to 10bb, HJ calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/R2.5/F/F/F/R10/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "3bp-bb-utg",
+      "label": "UTG opens 2.5bb, BB 3-bets to 10bb, UTG calls",
+      "preflop": "6max-100bb-nl",
+      "line": "R2.5/F/F/F/F/R10/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "4bp-co-btn",
+      "label": "CO opens 2.5bb, BTN 3-bets to 7.5bb, CO 4-bets to 20.25bb, BTN calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/R2.5/R7.5/F/F/R20.25/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "4bp-sb-bb",
+      "label": "SB opens 3bb, BB 3-bets to 9bb, SB 4-bets to 24.3bb, BB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/F/R3/R9/R24.3/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "4bp-hj-btn",
+      "label": "HJ opens 2.5bb, BTN 3-bets to 7.5bb, HJ 4-bets to 20.25bb, BTN calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/R2.5/F/R7.5/F/F/R20.25/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "4bp-hj-co",
+      "label": "HJ opens 2.5bb, CO 3-bets to 7.5bb, HJ 4-bets to 20.25bb, CO calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/R2.5/R7.5/F/F/F/R20.25/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "4bp-btn-sb",
+      "label": "BTN opens 2.5bb, SB 3-bets to 10bb, BTN 4-bets to 23bb, SB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/R2.5/R10/F/R23/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
+    },
+    {
+      "id": "4bp-btn-bb",
+      "label": "BTN opens 2.5bb, BB 3-bets to 10bb, BTN 4-bets to 23bb, BB calls",
+      "preflop": "6max-100bb-nl",
+      "line": "F/F/F/R2.5/F/R10/R23/C",
+      "tree": "lean",
+      "targetPctPot": 0.3,
+      "maxIterations": 1000
     }
   ]
 }

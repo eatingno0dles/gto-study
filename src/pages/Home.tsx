@@ -37,25 +37,24 @@ export function Home() {
           <span className="tag tag-good">Available</span>
           <h3>Study</h3>
           <p>
-            Eight modules are ready: seven foundations (rules, pot odds, ranges, what GTO means, toy games, defence
-            frequencies and equity realization) and preflop strategy taught from solved ranges. Each ends with a quiz
-            that unlocks the next.
+            Fifteen modules, from the rules and pot odds through solved preflop ranges, flop, turn and river play, to
+            exploiting real opponents and tournament ICM. Each ends with a quiz that unlocks the next.
           </p>
         </Link>
         <Link to="/practice" className="panel pillar">
-          <span className="tag tag-good">Preflop ready</span>
+          <span className="tag tag-good">Available</span>
           <h3>Practice</h3>
           <p>
-            A preflop trainer that deals you hands in real spots, grades each answer by the EV it loses against the
-            solved strategy and brings back the hands you miss. Postflop drills come next.
+            Trainers that deal you hands in real solved spots, preflop and postflop. “Work it out” takes a hand one number
+            at a time (their range, your equity, the price, the EV) so you see why each decision is right.
           </p>
         </Link>
         <Link to="/solver" className="panel pillar">
-          <span className="tag tag-good">Preflop ready</span>
+          <span className="tag tag-good">Available</span>
           <h3>Solver</h3>
           <p>
-            Click through solved 6-max 100bb preflop ranges, with and without rake, on a strategy grid with the EV of
-            every action for every hand. Postflop spots and live turn and river solving come next.
+            Click through solved 6-max 100bb preflop ranges and pre-solved flops and turns, with rivers solved live in
+            your browser. Or build your own spot with your own ranges, board and bet sizes.
           </p>
         </Link>
       </div>

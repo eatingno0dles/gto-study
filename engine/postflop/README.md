@@ -3,7 +3,8 @@
 Pre-solved flops for the study site: for each preflop spot (for example "BTN opens, BB calls"), a
 representative set of flops is solved with [postflop-solver](https://github.com/b-inary/postflop-solver)
 using the ranges from this site's solved preflop data. The flop and turn strategies are exported in a
-compact binary format ([FORMAT.md](FORMAT.md)); the river is re-solved in the browser.
+compact binary format ([FORMAT.md](FORMAT.md)), with an EV sidecar giving every action's EV for every
+hand at every flop and turn decision; the river is re-solved in the browser.
 
 | File | What it does |
 | --- | --- |
@@ -13,8 +14,9 @@ compact binary format ([FORMAT.md](FORMAT.md)); the river is re-solved in the br
 | `plan.py` | `spot`: writes the solver's spot file from the preflop JSON. `matrix`: splits a flop set into jobs |
 | `run_batch.py` | Solves flops one after another under `/usr/bin/time`, recording wall time and peak memory |
 | `build_index.py` | Writes `index.json`, the manifest of a spot's solved flops (merging an earlier index if given) |
-| `validate.mjs` | Checks files against FORMAT.md; also the reference decoder (Node 23.8+, for zstd) |
+| `validate.mjs` | Checks files and EV sidecars against FORMAT.md; also the reference decoder (Node 23.8+, for zstd) |
 | `../solver-cli` | `solver-cli solve` does one flop: build, solve, export (`src/library.rs`) |
+| `../../src/postflop/ev.ts` | The site's EV sidecar reader |
 | `../../.github/workflows/postflop.yml` | The GitHub Actions pipeline |
 
 ## Running it
@@ -22,7 +24,9 @@ compact binary format ([FORMAT.md](FORMAT.md)); the river is re-solved in the br
 On GitHub: a push to `postflop-gen` that touches the pipeline solves the proof batch (8 flops of
 `srp-btn-bb`). Once the workflow file is on `main`, *Actions → Postflop library → Run workflow* takes
 a spot id, a flop set (`proof`, `full`, or a list such as `Qs8h3d,Td9d6h`) and the number of
-parallel jobs (the account runs about 5 at a time).
+parallel jobs (the account runs about 5 at a time). `then` queues more spots: a comma-separated list
+of spot ids; after a successful publish the run starts the workflow again for the first id, with the
+same set and jobs and the rest of the list (unknown ids fail the first run's `plan` job).
 
 Locally, from `engine/`:
 
@@ -36,6 +40,29 @@ node postflop/validate.mjs out/postflop/srp-btn-bb --summary
 
 A full single-raised-pot flop with the real BTN-vs-BB ranges needs up to about 11 GB of free memory
 (measured peak 10.7 GB on a rainbow flop); add `--max-iter 2` to `run_batch.py` for a quick format check.
+A three-bet pot is much smaller: `3bp-sb-btn` on AsKh7d solves in about two minutes on a 6-core laptop
+with a 1.8 GB peak.
+
+## EV sidecar
+
+`solver-cli solve` also writes `<out>/ev/<flop>/flop.zst` and one `<card>.zst` per turn card (FORMAT.md,
+"EV sidecar"), at 0.2 chip (0.02bb) resolution by default (`--ev-unit`, also on `run_batch.py`; 0 writes none). The library uses 0.2 rather than 0.1 to keep all spots inside the storage budget; it is still finer than the solve. The record
+gets `evBytes` and `evUnit`, which `build_index.py` copies into the index. Writing it takes about a
+second per flop and no measurable memory. Measured on `3bp-sb-btn` AsKh7d (strategy file 0.95 MB),
+total compressed size of the 50 chunks:
+
+| Encoding | unit 0.1 chip | 0.2 | 0.5 |
+| --- | --- | --- | --- |
+| i16, interleaved | 2.77 MB (2.93×) | 2.59 MB (2.74×) | 2.32 MB (2.44×) |
+| byte planes per node | 2.44 MB (2.57×) | 2.23 MB (2.35×) | 1.98 MB (2.08×) |
+| **byte planes per chunk (used)** | 2.37 MB (2.50×) | **2.18 MB (2.30×)** | 1.95 MB (2.05×) |
+| per-hand max + deltas | 2.86 MB (3.02×) | 2.66 MB (2.80×) | 2.35 MB (2.48×) |
+| per-hand max + deltas, byte planes | 2.58 MB (2.72×) | 2.36 MB (2.48×) | 2.07 MB (2.18×) |
+| deltas along hands, byte planes | 2.48 MB (2.62×) | 2.28 MB (2.41×) | 2.02 MB (2.14×) |
+| deltas between actions, zigzag, byte planes | 2.43 MB (2.56×) | 2.23 MB (2.35×) | 1.98 MB (2.08×) |
+
+zstd level 22 instead of 19 saves under 0.2%. About 10% of the cells are undefined (blocked by the
+board or facing an empty opposing range).
 
 ## Measured (proof batch, run 48671577421)
 
@@ -100,6 +127,7 @@ bucket named by the repository variable `R2_BUCKET`:
 ```
 postflop/v1/<spot>/index.json          (Cache-Control: max-age=300)
 postflop/v1/<spot>/<flop>.bin.zst      (Cache-Control: max-age=604800)
+postflop/v1/<spot>/ev/<flop>/*.zst     (Cache-Control: max-age=604800; 50 chunks per flop)
 ```
 
 Before uploading it fetches the existing `index.json` and merges it, so runs can add flops a batch at a

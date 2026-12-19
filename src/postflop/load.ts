@@ -31,6 +31,9 @@ export interface PfFlopRecord {
   exploitabilityPctPot: number
   reachedTarget: boolean
   compressed: boolean
+  /** EV sidecar (ev/<flop>/*.zst, see ev.ts): total compressed bytes and chips per step. Absent for flops without one. */
+  evBytes?: number
+  evUnit?: number
 }
 
 export interface PfIndex {

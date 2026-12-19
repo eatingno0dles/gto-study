@@ -1,11 +1,14 @@
 name: Postflop library
 
 # Solves the flops of one postflop spot with the real preflop ranges, exports flop and turn
-# strategies (engine/postflop/FORMAT.md), validates them, and publishes them to Cloudflare R2
-# when the R2 secrets are set. Without the secrets the files are only kept as a workflow artifact.
+# strategies and their EV sidecars (engine/postflop/FORMAT.md), validates them, and publishes them
+# to Cloudflare R2 when the R2 secrets are set. Without the secrets the files are only kept as a
+# workflow artifact.
 #
 # A push to postflop-gen that changes the pipeline runs the small proof batch. Larger runs are
-# started by hand (workflow_dispatch, once this file is on the default branch).
+# started by hand (workflow_dispatch, once this file is on the default branch). `then` queues more
+# spots: after a successful publish, the last job starts this workflow for the next spot in the
+# list with the same set and jobs.
 
 on:
   workflow_dispatch:
@@ -19,6 +22,9 @@ on:
       jobs:
         description: Number of solve jobs to split the flops into (at most 5 run at once; keep each job to about 8 flops)
         default: '10'
+      then:
+        description: Optional comma-separated spot ids to run next, one after another (same set and jobs)
+        default: ''
   push:
     branches: [postflop-gen]
     paths:
@@ -43,6 +49,19 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
+      - name: Check the queued spots
+        if: inputs.then != ''
+        env:
+          THEN: ${{ inputs.then }}
+        # Fail now rather than after hours of solving if a queued id is unknown.
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+          known = {s["id"] for s in json.load(open("engine/postflop/spots.json"))["spots"]}
+          ids = [x.strip() for x in os.environ["THEN"].split(",") if x.strip()]
+          bad = [x for x in ids if x not in known]
+          sys.exit(f"unknown spot ids in then: {', '.join(bad)}" if bad else 0)
+          EOF
       - name: Spot file from the preflop solution
         run: python3 engine/postflop/plan.py spot --spot "$SPOT" --out "spot/$SPOT.spot"
       - id: matrix
@@ -146,14 +165,15 @@ jobs:
           import json, sys
           idx = json.load(open(sys.argv[1]))
           print(f"### {idx['spot']['label']} ({idx['spot']['id']})\n")
-          print("| Flop | Iterations | Exploitability (% pot) | Solve | Wall | Peak RSS | File |")
-          print("|---|---|---|---|---|---|---|")
+          print("| Flop | Iterations | Exploitability (% pot) | Solve | Wall | Peak RSS | File | EV sidecar |")
+          print("|---|---|---|---|---|---|---|---|")
           for f in idx["flops"]:
               rss = f"{f['peakRssBytes'] / 2**30:.2f} GB" if f.get("peakRssBytes") else "?"
               wall = f"{f['wallS'] / 60:.1f} min" if f.get("wallS") else "?"
-              print(f"| {f['flop']} | {f['iterations']} | {f['exploitabilityPctPot']:.3f} | {f['solveS'] / 60:.1f} min | {wall} | {rss} | {f['bytes'] / 1e6:.2f} MB |")
+              ev = f"{f['evBytes'] / 1e6:.2f} MB" if "evBytes" in f else "none"
+              print(f"| {f['flop']} | {f['iterations']} | {f['exploitabilityPctPot']:.3f} | {f['solveS'] / 60:.1f} min | {wall} | {rss} | {f['bytes'] / 1e6:.2f} MB | {ev} |")
           for f in idx["failed"]:
-              print(f"| {f['flop']} | failed (exit {f['exitCode']}) | | | | | |")
+              print(f"| {f['flop']} | failed (exit {f['exitCode']}) | | | | | | |")
           EOF
       - uses: actions/upload-artifact@v7
         with:
@@ -161,6 +181,7 @@ jobs:
           path: |
             out/${{ env.SPOT }}/*.bin.zst
             out/${{ env.SPOT }}/*.json
+            out/${{ env.SPOT }}/ev/
             out/${{ env.SPOT }}/logs/
       - name: Upload to R2
         if: env.R2_ACCOUNT_ID != ''
@@ -169,8 +190,9 @@ jobs:
           acct=$(printf '%s' "$R2_ACCOUNT_ID" | tr -d '[:space:]')
           ep="https://$acct.r2.cloudflarestorage.com"
           dest="s3://$R2_BUCKET/postflop/v1/$SPOT"
+          # The flop files and the EV sidecar chunks (ev/<flop>/<flop|card>.zst, 50 per flop).
           aws s3 cp "out/$SPOT" "$dest" --recursive --endpoint-url "$ep" \
-            --exclude '*' --include '*.bin.zst' \
+            --exclude '*' --include '*.bin.zst' --include 'ev/*/*.zst' \
             --content-type application/octet-stream --cache-control 'public, max-age=604800'
           aws s3 cp "out/$SPOT/index.json" "$dest/index.json" --endpoint-url "$ep" \
             --content-type application/json --cache-control 'public, max-age=300'
@@ -179,3 +201,28 @@ jobs:
       - name: R2 upload skipped
         if: env.R2_ACCOUNT_ID == ''
         run: echo "R2 secrets are not set; the files are in the postflop-$SPOT artifact only." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Starts this workflow for the next queued spot. Runs when publish succeeded, even if some
+  # flops failed to solve (they are listed in the index's `failed`).
+  next:
+    needs: publish
+    if: always() && needs.publish.result == 'success' && inputs.then != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      THEN: ${{ inputs.then }}
+      JOBS: ${{ inputs.jobs }}
+    steps:
+      - name: Dispatch the next spot
+        run: |
+          set -euo pipefail
+          ids=$(printf '%s' "$THEN" | tr -d '[:space:]' | tr -s ',' | sed 's/^,//; s/,$//')
+          next=${ids%%,*}
+          rest=""
+          case "$ids" in *,*) rest=${ids#*,} ;; esac
+          [ -n "$next" ] || { echo "nothing queued"; exit 0; }
+          gh workflow run postflop.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f spot="$next" -f set="$FLOP_SET" -f jobs="$JOBS" -f then="$rest"
+          echo "Queued $next (then: ${rest:-nothing})" | tee -a "$GITHUB_STEP_SUMMARY"

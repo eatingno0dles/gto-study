@@ -6,7 +6,7 @@
 //!   solver-cli spot  --oop R --ip R --board B --pot N --stack N [--turn-bet ..] ...
 //!   solver-cli combos --range R --board B
 //!   solver-cli solve --spot FILE --flop Qs8h3d [--tree lean] [--target-pct 0.3] [--max-iter 1000]
-//!                    [--limit-gb 13] --out DIR      (postflop library: engine/postflop/FORMAT.md)
+//!                    [--limit-gb 13] [--ev-unit 0.2] --out DIR   (postflop library: engine/postflop/FORMAT.md)
 
 mod export;
 mod library;
@@ -345,9 +345,9 @@ fn cmd_spot(a: &Args) {
     );
 }
 
-/// Solves one flop of a library spot and writes `<out>/<flop>.bin.zst` (engine/postflop/FORMAT.md)
-/// and `<out>/<flop>.json` (the solve record). The spot file holds `oop`, `ip`, `pot`, `stack`
-/// (chips, 1bb = 10) as `key = value` lines.
+/// Solves one flop of a library spot and writes `<out>/<flop>.bin.zst` (engine/postflop/FORMAT.md),
+/// the EV sidecar `<out>/ev/<flop>/*.zst` (unless `--ev-unit 0`) and `<out>/<flop>.json` (the solve
+/// record). The spot file holds `oop`, `ip`, `pot`, `stack` (chips, 1bb = 10) as `key = value` lines.
 fn cmd_solve(a: &Args) {
     let spot_text = std::fs::read_to_string(a.req("spot")).unwrap_or_else(|e| die(&format!("spot file: {e}")));
     let kv = parse_kv(&spot_text);
@@ -360,6 +360,10 @@ fn cmd_solve(a: &Args) {
     let target_pct: f32 = a.num("target-pct", 0.3);
     let max_iter: u32 = a.num("max-iter", 1000);
     let limit_gb: f64 = a.num("limit-gb", 13.0);
+    let ev_unit: f32 = a.num("ev-unit", 0.2);
+    if !(ev_unit == 0.0 || (0.01..=1.0).contains(&ev_unit)) {
+        die("--ev-unit must be 0 (no EV sidecar) or between 0.01 and 1 chip");
+    }
     let out_dir = a.req("out");
     let sizes = tree_sizes(tree_name);
     let spot = Spot {
@@ -420,11 +424,26 @@ fn cmd_solve(a: &Args) {
 
     let t_export = Instant::now();
     let file = format!("{flop}.bin.zst");
-    let st = library::write(&mut game, pot, stack, &format!("{out_dir}/{file}"), 19);
+    let ev_dir = format!("{out_dir}/ev/{flop}");
+    let ev_out = (ev_unit > 0.0).then_some((ev_unit, ev_dir.as_str()));
+    let st = library::write(&mut game, pot, stack, &format!("{out_dir}/{file}"), 19, ev_out);
     let export_s = t_export.elapsed().as_secs_f64();
+    let ev_json = match &st.ev {
+        Some(e) => {
+            // A wrong suit mapping or EV offset shows up as a gross difference; f32 rounding does not.
+            if e.max_diff > 0.05 {
+                die(&format!("EV sidecar disagrees with the solver by {:.4} chips", e.max_diff));
+            }
+            format!(
+                ",\"evBytes\":{},\"evUnit\":{},\"evRawBytes\":{},\"evChunks\":{},\"evDefinedCells\":{},\"evCheckedCells\":{},\"evCheckMaxDiff\":{:.5}",
+                e.bytes, e.unit, e.raw_bytes, e.chunks, e.defined, e.checked, e.max_diff
+            )
+        }
+        None => String::new(),
+    };
 
     let record = format!(
-        "{{\"flop\":{flop:?},\"file\":{file:?},\"format\":{},\"tree\":{tree_name:?},\"sizes\":{{\"flop\":[{:?},{:?}],\"turn\":[{:?},{:?}],\"river\":[{:?},{:?}]}},\"addAllinThreshold\":{ADD_ALLIN_THRESHOLD},\"forceAllinThreshold\":{FORCE_ALLIN_THRESHOLD},\"mergingThreshold\":{MERGING_THRESHOLD},\"pot\":{pot},\"stack\":{stack},\"hands\":[{},{}],\"threads\":{},\"compressed\":{compress},\"memEstimateBytes\":{},\"buildS\":{build_s:.2},\"solveS\":{solve_s:.1},\"exportS\":{export_s:.1},\"iterations\":{},\"targetPctPot\":{target_pct},\"exploitabilityPctPot\":{pct:.4},\"reachedTarget\":{},\"ev\":[{:.4},{:.4}],\"equity\":[{:.5},{:.5}],\"root\":{{\"player\":{},\"actions\":{},\"frequencies\":{}}},\"export\":{{\"flopNodes\":{},\"turnNodes\":{},\"turnChanceNodes\":{},\"riverCuts\":{},\"terminals\":{},\"cells\":{},\"rawBytes\":{},\"bytes\":{}}}}}",
+        "{{\"flop\":{flop:?},\"file\":{file:?},\"format\":{},\"tree\":{tree_name:?},\"sizes\":{{\"flop\":[{:?},{:?}],\"turn\":[{:?},{:?}],\"river\":[{:?},{:?}]}},\"addAllinThreshold\":{ADD_ALLIN_THRESHOLD},\"forceAllinThreshold\":{FORCE_ALLIN_THRESHOLD},\"mergingThreshold\":{MERGING_THRESHOLD},\"pot\":{pot},\"stack\":{stack},\"hands\":[{},{}],\"threads\":{},\"compressed\":{compress},\"memEstimateBytes\":{},\"buildS\":{build_s:.2},\"solveS\":{solve_s:.1},\"exportS\":{export_s:.1},\"iterations\":{},\"targetPctPot\":{target_pct},\"exploitabilityPctPot\":{pct:.4},\"reachedTarget\":{},\"ev\":[{:.4},{:.4}],\"equity\":[{:.5},{:.5}],\"root\":{{\"player\":{},\"actions\":{},\"frequencies\":{}}},\"export\":{{\"flopNodes\":{},\"turnNodes\":{},\"turnChanceNodes\":{},\"riverCuts\":{},\"terminals\":{},\"cells\":{},\"rawBytes\":{},\"bytes\":{}}}{ev_json}}}",
         library::VERSION,
         sizes.flop_bet, sizes.flop_raise, sizes.turn_bet, sizes.turn_raise, sizes.river_bet, sizes.river_raise,
         hands[0], hands[1], rayon::current_num_threads(),
@@ -436,8 +455,9 @@ fn cmd_solve(a: &Args) {
     );
     std::fs::write(format!("{out_dir}/{flop}.json"), format!("{record}\n")).expect("write record");
     println!(
-        "done: {} iterations, exploitability {pct:.3}% pot, solve {solve_s:.0}s, export {:.2} MB ({} flop + {} turn nodes)",
-        last.iteration, st.zstd_bytes as f64 / 1e6, st.flop_nodes, st.turn_nodes
+        "done: {} iterations, exploitability {pct:.3}% pot, solve {solve_s:.0}s, export {export_s:.0}s, {:.2} MB ({} flop + {} turn nodes){}",
+        last.iteration, st.zstd_bytes as f64 / 1e6, st.flop_nodes, st.turn_nodes,
+        st.ev.as_ref().map_or(String::new(), |e| format!(", EV sidecar {:.2} MB in {} chunks (max diff vs solver {:.4} chips)", e.bytes as f64 / 1e6, e.chunks, e.max_diff)),
     );
     println!("RESULT {record}");
 }
