@@ -4,7 +4,10 @@
 set -eu
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
-cargo build --release -p river-wasm --target wasm32-unknown-unknown
+# WebAssembly SIMD: turn solves are about 30% faster, and every current browser supports it
+# (Chrome 91, Firefox 89, Safari 16.4). Set here, not in .cargo/config.toml (that file is a
+# machine-specific SDK pin and is not committed).
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" cargo build --release -p river-wasm --target wasm32-unknown-unknown
 raw=target/wasm32-unknown-unknown/release/river_wasm.wasm
 rm -rf river-wasm/pkg
 wasm-bindgen --target web --out-dir river-wasm/pkg "$raw"

@@ -23,7 +23,7 @@ import { PF_SPOTS, describeLoadError, isCustomSpot, loadFlop, loadIndex, type Pf
 import { CustomFlopPanel } from './CustomSolve'
 import { PostflopTable } from './PostflopTable'
 import { checkSizes, decodeRiverTree, graftRiver, graftSubgame, riverInputs, riverSettings, solvedRiver, subgameInputs, type RiverSettings } from './river'
-import { describeRiverError, solveRiver, type RiverProgress } from './riverClient'
+import { cachedRiver, cancelPrefetches, describeRiverError, prefetchRiver, solveRiver, warmSolver, type RiverProgress } from './riverClient'
 
 // ---------- URL state: #/solver?pf=<spot>&f=<flop>&pl=<line> (shared with the preflop browser's s and l) ----------
 
@@ -400,6 +400,12 @@ function FlopView({
     if (st && record) writeUrl(spot.id, record.flop, lineTokens(st))
   }, [st, record, spot.id])
 
+  // Rivers are solved in the browser: load the solver once a hand reaches the turn.
+  const street = st?.street
+  useEffect(() => {
+    if (street === 'turn' || street === 'river') warmSolver()
+  }, [street])
+
   if (!record) return <p className="bad">This flop is not in the library.</p>
   if (file.state === 'loading')
     return (
@@ -757,6 +763,7 @@ export function NodeView({
   if (node.tag === 2) {
     return (
       <RiverPicker
+        key={`${lineTokens(st).join('-')}|${settings.turnBet ?? ''}|${settings.bet}|${settings.raise}`}
         f={f}
         st={st}
         node={node}
@@ -914,6 +921,9 @@ function CustomTurnPanel({
   })
   const [busy, setBusy] = useState<RiverProgress | 'starting' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Leaving this turn stops its solve.
+  const stop = useRef<AbortController | null>(null)
+  useEffect(() => () => stop.current?.abort(), [])
   const problems = [
     checkSizes(sizes.turnBet, false),
     checkSizes(sizes.turnRaise, true),
@@ -936,7 +946,8 @@ function CustomTurnPanel({
     setError(null)
     setBusy('starting')
     const settings: RiverSettings = { ...base, ...sizes, targetPctPot: 0.5, maxIterations: 400 }
-    solveRiver(subgameInputs(f, st, weights), settings, (p) => setBusy(p))
+    stop.current = new AbortController()
+    solveRiver(subgameInputs(f, st, weights), settings, (p) => setBusy(p), stop.current.signal)
       .then((r) => {
         const root = decodeRiverTree(r.tree, r.hands, f)
         const line = lineTokens(st)
@@ -967,7 +978,7 @@ function CustomTurnPanel({
     <Panel title="Your own bet sizes from this turn" tag={<span className="tag">Solved in your browser</span>}>
       <p className="muted small" style={{ marginTop: 0 }}>
         Both players keep the ranges they reach this turn with. The turn is solved again with your sizes to 0.5% of the pot,
-        usually in 5–30 seconds; rivers after it are solved with your river sizes when you pick them. Sizes are % of the pot,
+        usually in a few seconds (longer on a phone or with more sizes); rivers after it are solved with your river sizes when you pick them. Sizes are % of the pot,
         raises can also be "3x"; "a" is all-in.
       </p>
       <div className="btn-row" style={{ alignItems: 'flex-end', gap: 10 }}>
@@ -1029,18 +1040,22 @@ function RiverPicker({
   const pick = (card: number) => {
     if (busy) return
     setError(null)
-    if (solvedRiver(node, card)) {
-      onSolved(card)
-      return
-    }
+    // A river that is ready opens in a fresh task, after the browser has finished the click: on a
+    // slow phone that shows it about a third sooner than rendering inside the click.
+    const open = (graft?: () => void) =>
+      setTimeout(() => {
+        graft?.()
+        onSolved(card)
+      }, 0)
+    if (solvedRiver(node, card)) return open()
     // Nobody has chips left: the river is just dealt and the hand goes to showdown.
-    if (allIn) {
-      graftRiver(node, card, { tag: 3 }, null)
-      onSolved(card)
-      return
-    }
+    if (allIn) return open(() => graftRiver(node, card, { tag: 3 }, null))
+    const inputs = riverInputs(f, st, weights, card)
+    // Usually solved already in the background (see below), so there is nothing to wait for.
+    const ready = cachedRiver(inputs, settings)
+    if (ready) return open(() => graftRiver(node, card, decodeRiverTree(ready.tree, ready.hands, f), ready.info))
     setBusy({ card, progress: null })
-    solveRiver(riverInputs(f, st, weights, card), settings, (progress) => setBusy({ card, progress }))
+    solveRiver(inputs, settings, (progress) => setBusy({ card, progress }))
       .then((r) => {
         graftRiver(node, card, decodeRiverTree(r.tree, r.hands, f), r.info)
         setBusy(null)
@@ -1051,6 +1066,18 @@ function RiverPicker({
         setError(describeRiverError(e))
       })
   }
+
+  // While the player looks at the cards, solve every river in the background (a few ms each), so
+  // the one they pick is ready. Unstarted ones are dropped when the picker closes.
+  useEffect(() => {
+    warmSolver()
+    if (allIn) return
+    for (let c = 51; c >= 0; c--)
+      if (!board.has(c) && !solvedRiver(node, c)) prefetchRiver(riverInputs(f, st, weights, c), settings, { group: 'browser-rivers' })
+    return () => cancelPrefetches('browser-rivers')
+    // The picker is mounted per river deal; these do not change while it is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // A shared link into a river solves that card straight away.
   const started = useRef(false)

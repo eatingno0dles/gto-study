@@ -53,6 +53,28 @@ export function riverInputs(f: PfFile, st: PfState, weights: readonly [readonly 
   return subgameInputs(f, st, weights, [...st.board, river])
 }
 
+/**
+ * River inputs for a hand being played (the trainer): as riverInputs(), but both players' actual
+ * hands stay in the solve even if their line was rare for their range. Prefetching and solving use
+ * this same function, so a prefetched solve is found again.
+ */
+export function handRiverInputs(
+  f: PfFile,
+  st: PfState,
+  weights: readonly [readonly number[], readonly number[]],
+  river: number,
+  hands: readonly [number, number],
+): RiverInputs {
+  const inp = riverInputs(f, st, weights, river)
+  for (const p of [0, 1] as const) {
+    const [a, b] = handCards(f, p, hands[p])
+    const arr = p === 0 ? inp.oop : inp.ip
+    const i = comboIndex(a, b)
+    arr[i] = Math.max(arr[i], 0.001)
+  }
+  return inp
+}
+
 /** Both ranges at the current point, for a subgame on `board` (the current board, or it plus a river). */
 export function subgameInputs(
   f: PfFile,

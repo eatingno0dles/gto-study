@@ -460,6 +460,86 @@ const fmtBb = (chips: number) => `${Number((chips / CHIPS_PER_BB).toFixed(2))}bb
 /** Solves the river after `card` from state `st` and returns the river subtree (or a terminal). */
 export type RiverSolve = (st: PfState, card: number) => Promise<{ root: PfNode; info: RiverInfo | null }>
 
+/** Picks the next turn or river card from the cards that can come. */
+export type CardDeal = (choices: readonly number[]) => number
+
+/**
+ * Deals from a deck shuffled in advance: each card is the first of `order` that can come. The
+ * cards are as random as drawing each one when it comes, but they are known ahead, so the app can
+ * solve the river while the player is still thinking (see riversAhead).
+ */
+export function deckDeal(order: readonly number[]): CardDeal {
+  return (choices) => order.find((c) => choices.includes(c)) ?? choices[0]
+}
+
+/** The cards not in either hand or on the flop, shuffled. */
+export function shuffledDeck(f: PfFile, hands: [number, number], rng: Rng): number[] {
+  const dead = new Set([...f.flop, ...handCards(f, 0, hands[0]), ...handCards(f, 1, hands[1])])
+  const deck = remainingDeck([...dead])
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1))
+    ;[deck[i], deck[j]] = [deck[j], deck[i]]
+  }
+  return deck
+}
+
+/** The turn cards (at a turn deal) or river cards (at a river deal) that can come in this hand. */
+function cardsThatCanCome(f: PfFile, st: PfState, hands: [number, number]): number[] {
+  const dead = [...handCards(f, 0, hands[0]), ...handCards(f, 1, hands[1]), ...st.board]
+  const all = st.node.tag === 1 ? st.node.cards : Array.from({ length: 52 }, (_, c) => c)
+  return all.filter((c) => !dead.includes(c))
+}
+
+export interface RiverAhead {
+  /** The state at the river deal. */
+  st: PfState
+  /** The river card `deal` will give. */
+  card: number
+  /** How likely the hand goes this way (hero's own strategy, with a floor, × the opponent's). */
+  weight: number
+}
+
+/**
+ * The rivers this hand can reach from `st` before hero has to act again on the river, most likely
+ * first: every hero action (weighted by the solution's frequency for hero's hand, with a floor,
+ * since the player may choose anything), the opponent's actions with its exact hand, and the cards
+ * `deal` will give. Lines where nobody has chips left are skipped (nothing to solve).
+ */
+export function riversAhead(
+  f: PfFile,
+  st: PfState,
+  hands: [number, number],
+  hero: 0 | 1,
+  deal: CardDeal,
+  limit = 12,
+): RiverAhead[] {
+  const out: RiverAhead[] = []
+  const walk = (s: PfState, weight: number, depth: number) => {
+    const node = s.node
+    if (node.tag === 3 || depth > 24 || weight < 1e-4) return
+    if (node.tag === 2) {
+      if (Math.min(s.stacks[0], s.stacks[1]) > 0) out.push({ st: s, card: deal(cardsThatCanCome(f, s, hands)), weight })
+      return
+    }
+    if (node.tag === 1) {
+      const next = advance(f, s, { card: deal(cardsThatCanCome(f, s, hands)) })
+      if (next) walk(next, weight, depth + 1)
+      return
+    }
+    const p = node.player
+    const n = handCount(f, p)
+    node.actions.forEach((_, a) => {
+      const q = prob(node, n, a, hands[p])
+      const w = p === hero ? 0.1 + q : q
+      if (w <= 0) return
+      const next = advance(f, s, { action: a })
+      if (next) walk(next, weight * w, depth + 1)
+    })
+  }
+  walk(st, 1, 0)
+  return out.sort((a, b) => b.weight - a.weight).slice(0, limit)
+}
+
 /** Deals both players a hand from their preflop ranges. */
 export function dealHands(f: PfFile, weights: [readonly number[], readonly number[]], hero: 0 | 1, rng: Rng): [number, number] | null {
   const h = weightedIndex(handWeights(f, hero, weights[hero]), rng)
@@ -480,8 +560,8 @@ export async function playToHero(
   hero: 0 | 1,
   rng: Rng,
   solve: RiverSolve,
+  deal: CardDeal = (choices) => choices[Math.floor(rng() * choices.length)],
 ): Promise<PfState> {
-  const dead = [...handCards(f, 0, hands[0]), ...handCards(f, 1, hands[1])]
   for (let guard = 0; guard < 64; guard++) {
     const node = st.node
     if (node.tag === 3) return st
@@ -496,13 +576,11 @@ export async function playToHero(
       continue
     }
     if (node.tag === 1) {
-      const cards = node.cards.filter((c) => !dead.includes(c) && !st.board.includes(c))
-      st = advance(f, st, { card: cards[Math.floor(rng() * cards.length)] })!
+      st = advance(f, st, { card: deal(cardsThatCanCome(f, st, hands)) })!
       continue
     }
     // River deal: solved separately for this exact line.
-    const left = Array.from({ length: 52 }, (_, c) => c).filter((c) => !dead.includes(c) && !st.board.includes(c))
-    const card = left[Math.floor(rng() * left.length)]
+    const card = deal(cardsThatCanCome(f, st, hands))
     const { root, info } = await solve(st, card)
     st = enterRiver(st, card, root, info)
   }

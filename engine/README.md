@@ -89,3 +89,9 @@ compress)`, `solve_spot_weights(...)` (1326-element weight arrays, board as card
 `strategy` (`strategy[action * hands.length + hand]`), `frequencies`, `ev`, `equity`,
 `exploitability`, `exploitabilityPctPot`, `iterations`, `memoryEstimate`; call `.free()` on it.
 `pkg/` is the `--target web` ES module; `run-node.mjs` loads the same files under Node.
+
+`build_wasm.sh` builds with WebAssembly SIMD (`-C target-feature=+simd128`, about 30% faster turn
+solves; every current browser has it). `RiverSolver` (the site's live solver) stores turn trees in
+32 bits unless they need more than 500 MB, then in 16 bits; 32-bit is about a third faster and a
+typical turn tree is about 40 MB. Timings on real library spots:
+`LIVE_BENCH=1 LIVE_BENCH_TURN=1 npx vitest run src/postflop/solveBench.test.ts --silent=false`.

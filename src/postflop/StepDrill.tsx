@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { GRADE_INFO } from '../preflop/trainer'
 import { Stat } from '../ui/controls'
 import { Panel } from '../ui/lesson'
-import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile } from './format'
+import { CHIPS_PER_BB, handCount, type PfDecision, type PfFile } from './format'
 import { actionLabel, fmtChips, pfColours, type PfState } from './game'
 import { loadFlop, loadIndex, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
-import { comboIndex, decodeRiverTree, riverInputs, riverSettings } from './river'
-import { describeRiverError, solveRiver } from './riverClient'
+import { decodeRiverTree, handRiverInputs, riverSettings } from './river'
+import { cachedRiver, describeRiverError, solveRiver, warmSolver } from './riverClient'
 import { buildSteps, gradeStep, playToRiver, type Step, type WorkedSpot } from './steps'
 import { dealHands, gradePf, weightedIndex, type PfGraded, type RiverSolve } from './trainer'
 import { Story, cardText, holeOf, pct, rangesFor } from './trainerParts'
@@ -37,15 +37,10 @@ const show = (s: Step, x: number) => (s.unit === '%' ? `${Math.round(x * 100)}%`
 function solverFor(f: PfFile, index: PfIndex, weights: [number[], number[]], hands: [number, number], onProgress: (s: string) => void): RiverSolve {
   return async (s, card) => {
     if (Math.min(s.stacks[0], s.stacks[1]) <= 0) return { root: { tag: 3 }, info: null }
-    onProgress('Solving the river in your browser…')
-    const inp = riverInputs(f, s, weights, card)
-    // Both real hands stay in the solve, even if their line was rare for their range.
-    for (const p of [0, 1] as const) {
-      const [a, b] = handCards(f, p, hands[p])
-      const arr = p === 0 ? inp.oop : inp.ip
-      arr[comboIndex(a, b)] = Math.max(arr[comboIndex(a, b)], 0.001)
-    }
-    const r = await solveRiver(inp, riverSettings(index), (pr) => onProgress(`Solving the river in your browser… ${pr.iterations} iterations`))
+    const inp = handRiverInputs(f, s, weights, card, hands)
+    const settings = riverSettings(index)
+    if (!cachedRiver(inp, settings)) onProgress('Solving the river in your browser…')
+    const r = await solveRiver(inp, settings, (pr) => onProgress(`Solving the river in your browser… ${pr.iterations} iterations`))
     return { root: decodeRiverTree(r.tree, r.hands, f), info: r.info }
   }
 }
@@ -95,6 +90,7 @@ export function StepDrill({ spots, seats, onExit }: { spots: string[]; seats: ('
   useEffect(() => {
     if (started.current) return
     started.current = true
+    warmSolver()
     void deal()
   }, [deal])
 

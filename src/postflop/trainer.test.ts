@@ -6,7 +6,23 @@ import { decodeFile, handCards, handCount, type PfFile } from './format'
 import { prob } from './game'
 import { LIBRARY_BASE } from './load'
 import { initialState, advance } from './game'
-import { dealHands, equityVs, gradePf, handOutcome, playToDecision, playToHero, questionState, rangeHands, readHand, shareStronger, weightedIndex } from './trainer'
+import {
+  dealHands,
+  deckDeal,
+  equityVs,
+  gradePf,
+  handOutcome,
+  playToDecision,
+  playToHero,
+  questionState,
+  rangeHands,
+  readHand,
+  riversAhead,
+  shareStronger,
+  shuffledDeck,
+  weightedIndex,
+  type RiverSolve,
+} from './trainer'
 
 describe('reading a hand', () => {
   const read = (hole: string, board: string) => readHand(parseCards(hole), parseCards(board))
@@ -129,5 +145,38 @@ describe.skipIf(!real)('playing to a decision on a solved flop', () => {
     }
     expect(decisions).toBeGreaterThan(60)
     expect(kinds.has('showdown')).toBe(true)
+  })
+
+  it('knows each river ahead when the deck is shuffled in advance', async () => {
+    const rng = mulberry32(23)
+    let rivers = 0
+    let found = 0
+    for (let i = 0; i < 40; i++) {
+      const hero = (i % 2) as 0 | 1
+      const hands = dealHands(f, [w, w], hero, rng)!
+      const deal = deckDeal(shuffledDeck(f, hands, rng))
+      const seen: string[] = []
+      const solve: RiverSolve = async (s, card) => {
+        seen.push(`${s.steps.map((x) => x.token).join('-')}/${card}`)
+        return { root: { tag: 3 }, info: null }
+      }
+      let st = await playToHero(f, initialState(f), hands, hero, rng, solve, deal)
+      while (st.node.tag === 0) {
+        const ahead = riversAhead(f, st, hands, hero, deal, 1000).map((r) => `${r.st.steps.map((x) => x.token).join('-')}/${r.card}`)
+        const node = st.node
+        const n = handCount(f, hero)
+        const a = weightedIndex(node.actions.map((_, k) => prob(node, n, k, hands[hero])), rng)
+        const before = seen.length
+        st = await playToHero(f, advance(f, st, { action: a })!, hands, hero, rng, solve, deal)
+        if (seen.length > before && Math.min(st.stacks[0], st.stacks[1]) > 0) {
+          rivers++
+          if (ahead.includes(seen[seen.length - 1])) found++
+        }
+      }
+      const cards = [...handCards(f, 0, hands[0]), ...handCards(f, 1, hands[1]), ...st.board]
+      expect(new Set(cards).size).toBe(cards.length)
+    }
+    expect(rivers).toBeGreaterThan(5)
+    expect(found).toBe(rivers)
   })
 })

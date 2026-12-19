@@ -9,10 +9,11 @@ import { PF_SPOTS, describeLoadError, loadFlop, loadIndex, type PfIndex } from '
 import { PostflopTable } from './PostflopTable'
 import { StepDrill } from './StepDrill'
 import { Story, cardText, holeOf, pct, rangesFor } from './trainerParts'
-import { comboIndex, decodeRiverTree, riverInputs, riverSettings } from './river'
-import { describeRiverError, solveRiver } from './riverClient'
+import { decodeRiverTree, handRiverInputs, riverSettings } from './river'
+import { cachedRiver, cancelPrefetches, describeRiverError, prefetchHandRivers, solveRiver, warmSolver } from './riverClient'
 import {
   dealHands,
+  deckDeal,
   explainPf,
   gradePf,
   handOutcome,
@@ -21,7 +22,9 @@ import {
   playToDecision,
   questionState,
   readHand,
+  shuffledDeck,
   weightedIndex,
+  type CardDeal,
   type PfGraded,
   type PfQuestion,
   type TrainStreet,
@@ -499,6 +502,8 @@ interface HandSetup {
   hands: [number, number]
   flop: string
   spot: string
+  /** Turn and river cards, from a deck shuffled when the hand is dealt (so rivers can be solved early). */
+  deal: CardDeal
 }
 
 const START_BB = 100
@@ -527,26 +532,29 @@ function FullHand({
     (h: HandSetup): RiverSolve =>
       async (s, card) => {
         if (Math.min(s.stacks[0], s.stacks[1]) <= 0) return { root: { tag: 3 }, info: null }
-        setBusy('Solving the river in your browser…')
-        const inp = riverInputs(h.f, s, h.weights, card)
-        // Both actual hands stay in the solve, even if their line was rare for their range.
-        for (const p of [0, 1] as const) {
-          const [a, b] = handCards(h.f, p, h.hands[p])
-          const arr = p === 0 ? inp.oop : inp.ip
-          const i = comboIndex(a, b)
-          arr[i] = Math.max(arr[i], 0.001)
-        }
-        const r = await solveRiver(inp, riverSettings(h.index), (pr) => setBusy(`Solving the river in your browser… ${pr.iterations} iterations`))
+        const inp = handRiverInputs(h.f, s, h.weights, card, h.hands)
+        const settings = riverSettings(h.index)
+        // Usually solved already, while you were deciding (see finish).
+        if (!cachedRiver(inp, settings)) setBusy('Solving the river in your browser…')
+        const r = await solveRiver(inp, settings, (pr) => setBusy(`Solving the river in your browser… ${pr.iterations} iterations`))
         return { root: decodeRiverTree(r.tree, r.hands, h.f), info: r.info }
       },
     [],
   )
 
+  useEffect(() => {
+    warmSolver()
+    return () => cancelPrefetches('trainer')
+  }, [])
+
   const finish = useCallback(
     (h: HandSetup, s: PfState) => {
       setSt(s)
       setBusy(null)
-      if (s.node.tag !== 0) {
+      if (s.node.tag === 0) {
+        // While you decide, solve the rivers this hand can reach before your next river decision.
+        prefetchHandRivers(h.f, s, h.weights, h.hands, h.hero, h.deal, riverSettings(h.index))
+      } else {
         const out = handOutcome(h.f, s, h.hands)
         const invested = START_BB - s.stacks[h.hero] / CHIPS_PER_BB
         const won = out.winner === h.hero ? out.pot : out.winner === null ? out.pot / 2 : 0
@@ -569,10 +577,10 @@ function FullHand({
       const [f, weights] = await Promise.all([loadFlop(k.spot, rec.file), rangesFor(index)])
       const hands = dealHands(f, weights, k.hero, Math.random)
       if (!hands) throw new Error('Could not deal a hand on this flop. Try again.')
-      const h: HandSetup = { f, index, weights, hero: k.hero, hands, flop: rec.flop, spot: k.spot }
+      const h: HandSetup = { f, index, weights, hero: k.hero, hands, flop: rec.flop, spot: k.spot, deal: deckDeal(shuffledDeck(f, hands, Math.random)) }
       setHand(h)
       setSt(null)
-      const s = await playToHero(f, initialState(f), hands, k.hero, Math.random, solverFor(h))
+      const s = await playToHero(f, initialState(f), hands, k.hero, Math.random, solverFor(h), h.deal)
       finish(h, s)
     } catch (e) {
       setBusy(null)
@@ -610,7 +618,7 @@ function FullHand({
       const after = advance(hand.f, st, { action: answer.action })!
       setAnswer(null)
       setSt(after)
-      const s = await playToHero(hand.f, after, hand.hands, hand.hero, Math.random, solverFor(hand))
+      const s = await playToHero(hand.f, after, hand.hands, hand.hero, Math.random, solverFor(hand), hand.deal)
       finish(hand, s)
     } catch (e) {
       setBusy(null)

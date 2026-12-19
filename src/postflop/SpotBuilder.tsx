@@ -143,7 +143,7 @@ export function BuildPage() {
       <h1>Build a spot</h1>
       <p className="muted" style={{ maxWidth: 720 }}>
         Set both players’ ranges, the pot, the stacks, the board and the bet sizes. A turn or river is solved here in your
-        browser (a turn usually takes 5–60 seconds, a river about a second). A flop is too big for a browser: it goes to the
+        browser (a turn usually takes a few seconds, longer on a phone or with more sizes; a river well under a second). A flop is too big for a browser: it goes to the
         solve queue and usually takes 5–30 minutes. <Link to="/solver">← Back to the solver</Link>
       </p>
 
