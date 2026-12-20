@@ -245,10 +245,21 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       THEN: ${{ inputs.then }}
       JOBS: ${{ inputs.jobs }}
+      R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+      # The bucket's free tier is 10 GB. Three queues can each add a spot (up to ~0.5 GB) after
+      # this check, so the queue stops well short of it.
+      LIBRARY_LIMIT_GB: '8.9'
     steps:
       - name: Dispatch the next spot
         run: |
           set -euo pipefail
+          gb=$(curl -fsS "$R2_PUBLIC_URL/postflop/v1/spots.json?t=$GITHUB_RUN_ID" \
+            | python3 -c "import json,sys; print(f\"{sum(s['bytes'] for s in json.load(sys.stdin)['spots']) / 1e9:.2f}\")" || echo unknown)
+          if [ "$gb" != unknown ] && python3 -c "import sys; sys.exit(0 if float('$gb') >= float('$LIBRARY_LIMIT_GB') else 1)"; then
+            echo "Library is at $gb GB (limit $LIBRARY_LIMIT_GB GB): not queueing $THEN" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Library is at $gb GB"
           ids=$(printf '%s' "$THEN" | tr -d '[:space:]' | tr -s ',' | sed 's/^,//; s/,$//')
           next=${ids%%,*}
           rest=""
