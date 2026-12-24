@@ -9,7 +9,7 @@ import { hasEv, loadFlopEv, loadTurnEv } from './ev'
 import { MORE_SPOTS, PF_SPOTS, describeLoadError, liveSpots, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
 import { Calibration, WorkItOut } from './WorkItOut'
-import { setDetail, useWalkProgress } from './walkStore'
+import { setDetail, setFeedback, setRangeInput, useWalkProgress, type FeedbackMode, type RangeInput } from './walkStore'
 import { Story, cardText, holeOf, pct, rangesFor } from './trainerParts'
 import { decodeRiverTree, handRiverInputs, riverSettings } from './river'
 import { cachedRiver, cancelPrefetches, describeRiverError, prefetchHandRivers, solveRiver, warmSolver } from './riverClient'
@@ -366,6 +366,34 @@ function WalkSetup() {
         {p.detail === 'key'
           ? 'Key steps: about 6–9 questions a hand. Actions that tell you little are narrated, equity is asked only when something changed, and the price question fades once you get it right five times in a row.'
           : 'Every step: every range question, equity at every decision, the price every time, and whether your hand will make more or less than its equity from here.'}
+      </p>
+      <ChipRow
+        label="Range questions"
+        items={[
+          ['paint', 'Paint the range'],
+          ['type', 'Type a percentage'],
+        ]}
+        on={[p.rangeInput]}
+        onToggle={(v) => setRangeInput(v as RangeInput)}
+      />
+      <p className="muted small" style={{ margin: '-6px 0 0' }}>
+        {p.rangeInput === 'paint'
+          ? 'Paint the range: mark the hands in their range that take the action on the 13×13 grid, then see which ones you had too wide and which you missed.'
+          : 'Type a percentage: estimate the share of their range that takes the action.'}
+      </p>
+      <ChipRow
+        label="Feedback"
+        items={[
+          ['step', 'After each step'],
+          ['end', 'At the end of the hand'],
+        ]}
+        on={[p.feedback]}
+        onToggle={(v) => setFeedback(v as FeedbackMode)}
+      />
+      <p className="muted small" style={{ margin: '-6px 0 0' }}>
+        {p.feedback === 'step'
+          ? 'After each step: every number is checked as soon as you give it, so a mistake is corrected before the next one.'
+          : 'At the end of the hand: nothing is checked until the hand is over. Your picture of their range carries forward, so an early mistake keeps costing you; the debrief then shows where it started.'}
       </p>
       <Calibration />
     </>

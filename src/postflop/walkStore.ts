@@ -24,11 +24,18 @@ export interface DecisionRec {
   d: number
 }
 
+/** When the truth is shown: after each step, or only once the hand is over (mistakes then carry forward). */
+export type FeedbackMode = 'step' | 'end'
+/** How range questions are answered: painting the hands on the grid, or typing a percentage. */
+export type RangeInput = 'paint' | 'type'
+
 export interface WalkProgress {
   v: 1
   est: EstimateRec[]
   dec: DecisionRec[]
   detail: Detail
+  feedback: FeedbackMode
+  rangeInput: RangeInput
   /** Price questions answered close in a row. */
   priceStreak: number
   /** Preflop range questions answered close (walk.ts Question.learnKey). */
@@ -39,7 +46,7 @@ const KEY = 'gto-study/work-it-out/v1'
 const MAX_EST = 1000
 const MAX_DEC = 500
 
-const defaults = (): WalkProgress => ({ v: 1, est: [], dec: [], detail: 'key', priceStreak: 0, learned: [] })
+const defaults = (): WalkProgress => ({ v: 1, est: [], dec: [], detail: 'key', feedback: 'step', rangeInput: 'paint', priceStreak: 0, learned: [] })
 
 function load(): WalkProgress {
   try {
@@ -47,7 +54,11 @@ function load(): WalkProgress {
     if (!raw) return defaults()
     const p = JSON.parse(raw) as WalkProgress
     if (p.v !== 1) return defaults()
-    return { ...defaults(), ...p }
+    const out = { ...defaults(), ...p }
+    // Saved before these settings existed, or edited by hand: fall back to the defaults.
+    if (out.feedback !== 'step' && out.feedback !== 'end') out.feedback = 'step'
+    if (out.rangeInput !== 'paint' && out.rangeInput !== 'type') out.rangeInput = 'paint'
+    return out
   } catch {
     return defaults()
   }
@@ -90,8 +101,16 @@ export function setDetail(detail: Detail) {
   commit({ ...state, detail })
 }
 
+export function setFeedback(feedback: FeedbackMode) {
+  commit({ ...state, feedback })
+}
+
+export function setRangeInput(rangeInput: RangeInput) {
+  commit({ ...state, rangeInput })
+}
+
 export function resetWalkProgress() {
-  commit({ ...defaults(), detail: state.detail })
+  commit({ ...defaults(), detail: state.detail, feedback: state.feedback, rangeInput: state.rangeInput })
 }
 
 // ---------- Calibration ----------

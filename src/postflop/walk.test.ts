@@ -6,18 +6,35 @@ import { decompress } from 'fzstd'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { mulberry32, parseCards } from '../poker/cards'
 import { decodeEquity } from '../poker/pushfold'
+import { HAND_CLASSES, handClass } from '../poker/range'
 import { actionTotals, childKey, stepsOf, type PreflopSolution } from '../preflop/data'
 import pfJson from '../study/data/pushfold-summary.json'
 import { attachFlopEv, attachTurnEv } from './ev'
-import { CHIPS_PER_BB, decodeFile, handCards, handCount, type PfFile } from './format'
-import { advance, prob, type PfState } from './game'
+import { CHIPS_PER_BB, decodeFile, handCards, handCount, type PfDecision, type PfFile } from './format'
+import { COMBOS, advance, prob, type PfState } from './game'
 import { LIBRARY_BASE } from './load'
 import { comboIndex, decodeRiverTree, riverInputs } from './river'
 import { dealHands, deckDeal, handEvs, handOutcome, shuffledDeck, weightedIndex, type RiverSolve } from './trainer'
 import {
+  SOME,
   actionShares,
+  beliefTrail,
   breakdown,
+  debriefVerdict,
   errorWords,
+  markedShare,
+  majorityType,
+  paintAccuracy,
+  paintMisses,
+  paintValue,
+  strengthOrder,
+  topMarks,
+  typeGroups,
+  villainWeights,
+  type ChainStep,
+  type ClassView,
+  type DecisionChain,
+  type RangeAsk,
   flopStart,
   gradeEstimate,
   heroEquities,
@@ -98,6 +115,14 @@ describe('preflop', () => {
         expect(rows.length).toBe(1 + expected.length)
       }
     }
+    // Painting the solver's own frequencies gives the asked share, up to the removal of your two cards (here 2♣2♦).
+    for (const hero of [0, 1] as const) {
+      for (const q of asks(preflopItems(hand(hero, ['BB', 'BTN']), { sol, line: LINE, spot: SPOT, eq: EQ }, policy(), newMemo())).filter((x) => x.kind === 'pfShare')) {
+        expect(q.range).toBeDefined()
+        expect(Math.abs(paintValue(q.range!, q.range!.truth) - q.answer)).toBeLessThan(0.04)
+        expect(q.range!.prompt).toMatch(/\. Mark the hands (BTN opens|BB calls) with here\.$/)
+      }
+    }
     // The open is "of all hands"; the call of a 3-bet is of the hands that opened.
     const three = asks(preflopItems(hand(0, ['BB', 'BTN']), { sol, line: 'F/F/F/R2.5/F/R10/C', spot: SPOT, eq: EQ }, policy(), newMemo()))
     expect(three[0].text).toMatch(/What share of all hands does BTN open here/)
@@ -128,7 +153,176 @@ describe('grading estimates', () => {
   })
 })
 
-describe.skipIf(!index || !withEv || !withoutEv)('walking whole hands', () => {
+describe('painting a range', () => {
+  const cls = (name: string) => handClass(name).index
+  const view: ClassView = { combos: new Array(169).fill(0), byType: Array.from({ length: 169 }, () => [0, 0, 0, 0, 0]) }
+  // AA 6 combos (strong), KK 6 (top), 72o 12 (air), AKs 4: 3 top and 1 draw.
+  view.combos[cls('AA')] = 6
+  view.byType![cls('AA')][0] = 6
+  view.combos[cls('KK')] = 6
+  view.byType![cls('KK')][1] = 6
+  view.combos[cls('72o')] = 12
+  view.byType![cls('72o')][4] = 12
+  view.combos[cls('AKs')] = 4
+  view.byType![cls('AKs')][1] = 3
+  view.byType![cls('AKs')][3] = 1
+  const truth = new Array(169).fill(0)
+  truth[cls('AA')] = 1
+  truth[cls('KK')] = 0.8
+  truth[cls('72o')] = 0.1
+  truth[cls('AKs')] = 0.5
+  const marks = new Array(169).fill(0)
+  marks[cls('AA')] = 1
+  marks[cls('72o')] = 1
+  marks[cls('AKs')] = SOME
+
+  it('counts the marked share, with Some as half, and inverts it for fold equity', () => {
+    expect(markedShare(view, marks)).toBeCloseTo((6 + 12 + 2) / 28, 12)
+    const r: RangeAsk = { prompt: '', target: 'continue', view, truth, invert: true }
+    expect(paintValue(r, marks)).toBeCloseTo(1 - 20 / 28, 12)
+    expect(paintValue({ ...r, invert: false }, truth)).toBeCloseTo((6 + 4.8 + 1.2 + 2) / 28, 12)
+  })
+
+  it('grades a painting hand by hand: accuracy, too wide and missed', () => {
+    // |1−1|·6 + |0−0.8|·6 + |1−0.1|·12 + |0.5−0.5|·4 = 4.8 + 10.8
+    expect(paintAccuracy(view, marks, truth)).toBeCloseTo(1 - 15.6 / 28, 12)
+    expect(paintAccuracy(view, truth, truth)).toBeCloseTo(1, 12)
+    const m = paintMisses(view, marks, truth)
+    expect(m.tooWide).toEqual([cls('72o')])
+    expect(m.missed).toEqual([cls('KK')])
+    // The lists are heaviest first and capped, with the full counts kept.
+    const wide = { combos: HAND_CLASSES.map((h) => COMBOS[h.index]) }
+    const all = paintMisses(wide, new Array(169).fill(1), new Array(169).fill(0), 8)
+    expect(all.tooWide.length).toBe(8)
+    expect(all.tooWideCount).toBe(169)
+    expect(all.tooWide.every((c) => HAND_CLASSES[c].kind === 'offsuit')).toBe(true)
+  })
+
+  it('groups classes by their majority hand type, and marks the strongest share', () => {
+    expect(majorityType(view.byType![cls('AKs')])).toBe('top')
+    const g = typeGroups(view)
+    expect(g.top.classes.sort()).toEqual([cls('KK'), cls('AKs')].sort())
+    expect(g.top.combos).toBe(10)
+    expect(g.air.classes).toEqual([cls('72o')])
+    const order = strengthOrder(EQ)
+    expect(order[0]).toBe(cls('AA'))
+    expect(order.indexOf(cls('AKs'))).toBeLessThan(order.indexOf(cls('72o')))
+    expect(order.slice(-3)).toContain(cls('32o'))
+    const top = topMarks(view, order, 0.4)
+    expect(top[cls('AA')]).toBe(1)
+    expect(top[cls('72o')]).toBe(0)
+    expect(markedShare(view, top)).toBeGreaterThanOrEqual(0.4)
+  })
+})
+
+describe('the range as you have it', () => {
+  // A toy hand: the opponent holds one of AKs, QQ, 72o or JTs; you hold 99.
+  const c = (s: string) => parseCards(s)
+  const vHands = [c('AhKh'), c('QdQc'), c('7c2d'), c('JsTs')]
+  const f = {
+    hands: [new Uint8Array(vHands.flat()), new Uint8Array(c('9h9d'))],
+  } as unknown as PfFile
+  const k = (n: string) => handClass(n).index
+  const w0 = new Array(169).fill(0)
+  w0[k('AKs')] = 1
+  w0[k('QQ')] = 1
+  w0[k('JTs')] = 0.5
+  const h: WalkHand = { f, weights: [w0, new Array(169).fill(1)], hero: 1, hands: [0, 0], names: ['BB', 'BTN'], deal: () => 0 }
+  const frac1 = new Array(169).fill(1)
+  frac1[k('JTs')] = 0.5
+  const frac2 = new Array(169).fill(0.5)
+  frac2[k('AKs')] = 1
+  frac2[k('QQ')] = 1
+  frac2[k('JTs')] = 1
+  frac2[k('72o')] = 0
+  const node = (probs: number[]) =>
+    ({ tag: 0, player: 0, actions: [{ kind: 'check' }, { kind: 'bet', amount: 10 }], strategy: new Uint8Array([...probs.map((p) => Math.round(p * 255)), ...probs.map((p) => 255 - Math.round(p * 255))]), children: [] }) as unknown as PfDecision
+  const st = (probs: number[]) => ({ node: node(probs) }) as unknown as PfState
+  const q = { kind: 'share', street: 'flop', text: '', answer: 0, unit: '%', tolerance: 0.1, working: [] } as Question
+  const items: Item[] = [
+    { kind: 'street', street: 'preflop', cards: [] },
+    { kind: 'note', street: 'preflop', text: '', act: { kind: 'pre', frac: frac1 } },
+    { kind: 'ask', q: { ...q, kind: 'pfShare', street: 'preflop' }, act: { kind: 'pre', frac: frac2 } },
+    { kind: 'street', street: 'flop', cards: c('2c3c4d') },
+    { kind: 'ask', q, act: { kind: 'post', st: st([0, 0, 0, 0]), a: 1 } },
+    { kind: 'note', street: 'flop', text: '', act: { kind: 'post', st: st([1, 1, 1, 0.5]), a: 0 } },
+    { kind: 'street', street: 'turn', cards: c('Ts') },
+    { kind: 'ask', q: { ...q, street: 'turn' }, act: { kind: 'post', st: st([1, 1, 1, 1]), a: 0 } },
+  ]
+  const m2 = new Array(169).fill(0)
+  m2[k('AKs')] = 1
+  m2[k('72o')] = 1
+  m2[k('JTs')] = SOME
+  const m4 = new Array(169).fill(0)
+  m4[k('AKs')] = SOME
+  m4[k('JTs')] = 1
+  const m7 = new Array(169).fill(0)
+  m7[k('QQ')] = 1
+
+  it('follows your marks, the solution where you were not asked, and removes dead cards', () => {
+    const t = beliefTrail(h, items, { 2: m2, 4: m4, 7: m7 })
+    // Preflop by class: JTs is 0.5 (not asked) × ½ (Some); QQ painted out; 72o painted in.
+    const pre = t.before[3]
+    expect(pre.kind).toBe('pre')
+    if (pre.kind === 'pre') expect([pre.w[k('AKs')], pre.w[k('QQ')], pre.w[k('72o')], pre.w[k('JTs')]]).toEqual([1, 0, 1, 0.25])
+    // At the flop: true weights rescaled by your picture; 72o is never in their range (12 combos you gave them).
+    const flop = t.before[4]
+    expect(flop.kind).toBe('post')
+    if (flop.kind === 'post') expect(Array.from(flop.w)).toEqual([1, 0, 0, 0.25])
+    expect(t.phantom).toBe(12)
+    // Your flop painting: AKs Some, JTs All; then the solution's own check for JTs (about half).
+    const after = t.before[6]
+    if (after.kind === 'post') {
+      expect(after.w[0]).toBeCloseTo(0.5, 12)
+      expect(after.w[3]).toBeCloseTo(0.25 * (128 / 255), 3)
+    }
+    // The turn T♠ removes J♠T♠; a painting that leaves nothing is ignored and flagged.
+    const turn = t.before[7]
+    if (turn.kind === 'post') expect(turn.w[3]).toBe(0)
+    expect(t.emptied).toEqual([7])
+    expect(t.last.kind === 'post' && t.last.w[0]).toBeCloseTo(0.5, 12)
+  })
+
+  it('is the true range when nothing is painted', () => {
+    const t = beliefTrail(h, items, {})
+    const flop = t.before[4]
+    if (flop.kind === 'post') expect(Array.from(flop.w)).toEqual([1, 1, 0, 0.5])
+    expect(t.phantom).toBe(0)
+    expect(t.emptied).toEqual([])
+  })
+})
+
+describe('the debrief verdict', () => {
+  const chain = (index: number, street: 'flop' | 'turn' | 'river', believed: number, truth: number, evLoss: number | null, yours = 'Call 6bb', best = 'Fold'): DecisionChain => ({
+    index,
+    street,
+    range: { believed: 100, truth: 100, overlap: 1, believedTypes: { strong: 0, top: 0, pair: 0, draw: 0, air: 0 }, trueTypes: { strong: 0, top: 0, pair: 0, draw: 0, air: 0 } },
+    equity: { kind: 'equity', given: null, believed, truth },
+    price: null,
+    foldEq: null,
+    action: { yours, best, evLoss },
+  })
+  const step = (index: number, grade: 'close' | 'near' | 'off', kind: ChainStep['kind'] = 'share', street: ChainStep['street'] = 'flop'): ChainStep => ({ index, street, kind, given: 0.4, truth: 0.12, grade })
+
+  it('names the first number that was off and what the numbers show after it', () => {
+    const v = debriefVerdict([step(9, 'off', 'equity', 'turn'), step(3, 'off'), step(1, 'near', 'pfShare', 'preflop')], [chain(5, 'flop', 0.4, 0.52, 1.2), chain(10, 'turn', 0.3, 0.3, 0)])
+    expect(v).toBe(
+      'The first number that was off was how often they take an action on the flop (you said 40%, the true value was 12%). After it, at your flop decision, their range as you had it gave you 40% equity, against 52% in truth; you chose call 6bb there, 1.20bb worse than fold.',
+    )
+    expect(debriefVerdict([step(3, 'off')], [chain(5, 'flop', 0.5, 0.51, 0.01)])).toMatch(/After it, your action there \(call 6bb\) gave up only 0\.01bb\.$/)
+    expect(debriefVerdict([step(7, 'off')], [chain(5, 'flop', 0.5, 0.5, 0)])).toMatch(/It came after your last decision/)
+  })
+
+  it('says so when nothing was off', () => {
+    expect(debriefVerdict([step(3, 'near')], [chain(5, 'turn', 0.5, 0.5, 0.3)])).toBe(
+      'None of your numbers was off by more than twice its tolerance; your costliest decision was on the turn: call 6bb instead of fold (0.30bb).',
+    )
+    expect(debriefVerdict([], [chain(5, 'turn', 0.5, 0.5, 0.02)])).toMatch(/^None of your numbers was off .*no decision gave up 0\.10bb or more\.$/)
+  })
+})
+
+// Every flop of the spot may have EVs by now; the flop-without-EVs part then has nothing to run on and is left out.
+describe.skipIf(!index || !withEv)('walking whole hands', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let mod: any = null
   beforeAll(async () => {
@@ -182,6 +376,11 @@ describe.skipIf(!index || !withEv || !withoutEv)('walking whole hands', () => {
       const total = b!.parts.reduce((s, x) => s + x.value, 0)
       expect(total).toBeCloseTo(evs[i] / CHIPS_PER_BB, 9)
       expect(b!.total).toBeCloseTo(evs[i] / CHIPS_PER_BB, 9)
+      // A raise you fold to is worded as losing the bet, and is worth about −(their raise share × your bet).
+      for (const part of b!.parts) {
+        const m = /^They .* (\d+)% of the time → you fold to the raise and lose your ([\d.]+)bb bet$/.exec(part.label)
+        if (m) expect(Math.abs(part.value + (Number(m[1]) / 100) * Number(m[2]))).toBeLessThan(0.01 * Number(m[2]) + 0.03)
+      }
       stats.parts++
       if (d.street === 'river') {
         // No later streets on the river; only a check that leaves them to act has a part for their bets.
@@ -230,6 +429,14 @@ describe.skipIf(!index || !withEv || !withoutEv)('walking whole hands', () => {
       }
       const d = res.spot
       checkSpot(h, d, ev, stats)
+      // With nothing painted, the range as you have it is the true range at every decision.
+      const k = items.length - 1
+      const b = beliefTrail(h, items, {}).before[k]
+      expect(b.kind).toBe('post')
+      if (b.kind === 'post') {
+        const vw = villainWeights(h, d.st)
+        for (let j = 0; j < vw.length; j++) expect(Math.abs(b.w[j] - vw[j])).toBeLessThan(1e-9)
+      }
       stats.decisions++
       // Play on with the solution's strategy for this hand, but avoid folding so hands reach the river.
       const n = handCount(f, hero)
@@ -240,7 +447,12 @@ describe.skipIf(!index || !withEv || !withoutEv)('walking whole hands', () => {
     expect(st.node.tag).toBe(3)
     const out = handOutcome(f, st, hands)
     expect(['fold', 'showdown']).toContain(out.kind)
-    for (const it of items) if (it.kind === 'ask') expect(it.q.answer).toBeGreaterThanOrEqual(-1)
+    for (const it of items) {
+      if (it.kind !== 'ask') continue
+      expect(it.q.answer).toBeGreaterThanOrEqual(-1)
+      // Painting the solver's own per-class shares gives exactly the asked share (fold share for fold equity).
+      if (it.q.range && it.q.street !== 'preflop') expect(paintValue(it.q.range, it.q.range.truth)).toBeCloseTo(it.q.answer, 9)
+    }
     // Range shares at opponent decisions on the way add up to 1 (checked on a fresh replay of the line).
     stats.hands++
   }
@@ -248,11 +460,11 @@ describe.skipIf(!index || !withEv || !withoutEv)('walking whole hands', () => {
   it('walks hands to the end for both seats, with EVs and without, and the EV parts add up', async () => {
     const stats = { parts: 0, rivers: 0, noEv: 0, hands: 0, decisions: 0 }
     for (let t = 0; t < 6; t++) await play(withEv!, true, (t % 2) as 0 | 1, 100 + t, stats)
-    for (let t = 0; t < 2; t++) await play(withoutEv!, false, (t % 2) as 0 | 1, 200 + t, stats)
-    expect(stats.hands).toBe(8)
+    if (withoutEv) for (let t = 0; t < 2; t++) await play(withoutEv, false, (t % 2) as 0 | 1, 200 + t, stats)
+    expect(stats.hands).toBe(withoutEv ? 8 : 6)
     expect(stats.parts).toBeGreaterThan(5)
     expect(stats.rivers).toBeGreaterThan(0)
-    expect(stats.noEv).toBeGreaterThan(0)
+    if (withoutEv) expect(stats.noEv).toBeGreaterThan(0)
   }, 600_000)
 
   it('gives range shares that add up to 1 over the actions', async () => {

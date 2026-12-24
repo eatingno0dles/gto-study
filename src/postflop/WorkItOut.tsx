@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { decodeEquity } from '../poker/pushfold'
+import { HAND_CLASSES } from '../poker/range'
 import { loadSolution, type PreflopSolution } from '../preflop/data'
 import { StrategyGrid } from '../preflop/StrategyGrid'
 import { GRADE_INFO } from '../preflop/trainer'
-import { Stat } from '../ui/controls'
+import { Cards } from '../ui/cards'
 import { Panel } from '../ui/lesson'
 import { comboEquitiesAsync } from './comboEquityClient'
 import { hasEv, loadFlopEv, loadTurnEv } from './ev'
@@ -11,6 +12,7 @@ import { CHIPS_PER_BB, type PfDecision, type PfFile } from './format'
 import { actionLabel, advance, fmtChips, initialState, lineTokens, pfColours, type PfState } from './game'
 import { loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
+import { PaintCompare, Painter, TypeBar, TypeLegend, type Brush } from './RangePainter'
 import { decodeRiverTree, handRiverInputs, riverSettings } from './river'
 import { cachedRiver, cancelPrefetches, describeRiverError, prefetchHandRivers, solveRiver, warmSolver } from './riverClient'
 import { HAND_TYPES, HAND_TYPE_LABEL, type HandType } from './summary'
@@ -21,6 +23,10 @@ import {
   KIND_NOUN,
   againstPrice,
   bbText,
+  beliefTrail,
+  beliefView,
+  debriefVerdict,
+  decisionChain,
   errorWords,
   evText,
   flopStart,
@@ -28,30 +34,56 @@ import {
   includeMask,
   lineWords,
   newMemo,
+  paintAccuracy,
+  paintMisses,
+  paintValue,
   pct,
+  postflopSegs,
+  preflopActs,
   preflopItems,
   reviewDecision,
+  strengthOrder,
   walkOn,
+  type BeliefTrail,
   type Breakdown,
+  type ChainStep,
+  type ClassView,
+  type DecisionChain,
   type DecisionSpot,
-  type Detail,
   type EstGrade,
   type FunnelRow,
   type Item,
   type Memo,
   type Policy,
   type PreflopInput,
+  type QKind,
   type Question,
   type Review,
+  type WStreet,
   type WalkHand,
   type WalkHooks,
 } from './walk'
-import { calibration, evLost, realizeStats, recordDecision, recordEstimate, setDetail, useWalkProgress, walkProgress } from './walkStore'
+import {
+  calibration,
+  evLost,
+  realizeStats,
+  recordDecision,
+  recordEstimate,
+  setDetail,
+  setFeedback,
+  setRangeInput,
+  useWalkProgress,
+  walkProgress,
+  type FeedbackMode,
+} from './walkStore'
 
-// "Work it out": a whole hand, preflop to the end, as a guided walk. You estimate the numbers
-// behind each decision (their range after each action, your equity, the price, fold equity), see
-// their range narrow action by action, then decide and see the solver's EV of every action, with
-// your action's EV split into where it comes from. Logic in walk.ts; progress in walkStore.ts.
+// "Work it out": a whole hand, preflop to the end, as a guided walk on one screen. The table and
+// the line of play stay at the top; one card below holds the current step (a range question, or a
+// decision's worksheet: the price, your equity, fold equity, then the action); beside it, the
+// opponent's range (which becomes the painter when a range question asks you to mark hands) and a
+// ledger of your numbers so far. Feedback comes after each step, or only at the end of the hand,
+// when your picture of their range carries forward and a debrief shows where a mistake started.
+// Logic in walk.ts; progress in walkStore.ts.
 
 const PREFLOP = '6max-100bb-nl'
 const START_BB = 100
@@ -72,11 +104,16 @@ interface Dealt extends Picked {
   h: WalkHand
   pre: PreflopInput
   include: Uint8Array
+  /** Settings for this hand (changes apply from the next hand). */
+  feedback: FeedbackMode
+  paint: boolean
 }
 
 interface Answer {
   value: number
   grade: EstGrade
+  /** A painted answer: the marks per hand class (0, ½, 1). */
+  marks?: number[]
 }
 
 interface Decision {
@@ -89,6 +126,7 @@ interface Decision {
 }
 
 type WalkResult = { st: PfState; items: Item[]; spot: DecisionSpot | null }
+type AskItem = Extract<Item, { kind: 'ask' }>
 
 let eqTable: Promise<Float32Array> | null = null
 /** The 169 × 169 preflop equity table (module 14's data), loaded when first needed. */
@@ -115,11 +153,30 @@ function nextStop(list: Item[], from: number) {
   for (let i = from; i < list.length; i++) if (isBlocking(list[i])) return i
   return list.length
 }
-
-const currentPolicy = (): Policy => {
-  const p = walkProgress()
-  return { detail: p.detail, priceStreak: p.priceStreak, learned: new Set(p.learned) }
+/** The decision a worksheet row belongs to: the first decision at or after `i`. */
+function decideAfter(list: Item[], i: number) {
+  for (let k = i; k < list.length; k++) if (list[k].kind === 'decide') return k
+  return -1
 }
+/** The worksheet rows (questions and worked lines) of the decision at `k`. */
+function sheetOf(list: Item[], k: number): number[] {
+  const out: number[] = []
+  for (let j = k - 1; j >= 0; j--) {
+    const it = list[j]
+    if ((it.kind === 'ask' || it.kind === 'note') && it.sheet) out.unshift(j)
+    else break
+  }
+  return out
+}
+
+const currentPolicy = (paint: boolean): Policy => {
+  const p = walkProgress()
+  return { detail: p.detail, priceStreak: p.priceStreak, learned: new Set(p.learned), paint }
+}
+
+const streetName = (s: WStreet) => s[0].toUpperCase() + s.slice(1)
+const fmtN = (x: number) => Math.round(x).toLocaleString('en-US')
+const zeros = () => new Array(169).fill(0)
 
 export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('oop' | 'ip')[]; onExit: () => void }) {
   const progress = useWalkProgress()
@@ -132,6 +189,9 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
   const [busy, setBusy] = useState<string | null>('Dealing…')
   const [error, setError] = useState<string | null>(null)
   const [session, setSession] = useState({ hands: 0, est: 0, close: 0, decisions: 0, lost: 0 })
+  const [peek, setPeek] = useState<number | null>(null)
+  const [draft, setDraft] = useState<{ at: number; marks: number[] }>({ at: -1, marks: zeros() })
+  const [brush, setBrush] = useState<Brush>(1)
   const memo = useRef<Memo>(newMemo())
   const ahead = useRef<Promise<Picked> | null>(null)
   const pending = useRef<{ key: number; p: Promise<WalkResult> } | null>(null)
@@ -184,15 +244,17 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
         deal: deckDeal(shuffledDeck(p.f, hands, Math.random)),
       }
       const pre: PreflopInput = { sol: p.sol, line: p.index.spot.line, spot: p.spot, eq: await preflopEquity() }
-      const d: Dealt = { ...p, h, pre, include: includeMask(h) }
+      const settings = walkProgress()
+      const d: Dealt = { ...p, h, pre, include: includeMask(h), feedback: settings.feedback, paint: settings.rangeInput === 'paint' }
       memo.current = newMemo()
-      const pol = currentPolicy()
+      const pol = currentPolicy(d.paint)
       const pf = preflopItems(h, pre, pol, memo.current)
       const res = await walkOn(h, flopStart(h), pol, memo.current, Math.random, hooksFor(d))
       pending.current = null
       setDealt(d)
       setAnswers({})
       setDecisions({})
+      setPeek(null)
       show(d, res, pf, 0)
       setBusy(null)
       // Load the next hand's flop and EVs while this one is played, so "Next hand" is instant.
@@ -214,29 +276,87 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
   }, [deal])
   useEffect(() => () => cancelPrefetches('walk'), [])
 
-  const answer = (i: number, value: number) => {
+  // End-of-hand feedback: the opponent's range as you have painted it, before each item.
+  const marksBy = useMemo(() => {
+    const out: Record<number, number[]> = {}
+    for (const [k, a] of Object.entries(answers)) if (a.marks) out[Number(k)] = a.marks
+    return out
+  }, [answers])
+  const trail = useMemo(() => (dealt && dealt.feedback === 'end' ? beliefTrail(dealt.h, items, marksBy) : null), [dealt, items, marksBy])
+  /** The range a painting at item i starts from: the true one, or (end-of-hand feedback) the one you have. */
+  const baseView = useCallback(
+    (i: number): ClassView | null => {
+      const it = items[i]
+      if (!dealt || it?.kind !== 'ask' || !it.q.range) return null
+      return trail && trail.before[i] ? beliefView(dealt.h, trail.before[i]) : it.q.range.view
+    },
+    [dealt, items, trail],
+  )
+
+  const answer = (i: number, value: number, marks?: number[]) => {
     const it = items[i]
     if (it?.kind !== 'ask' || answers[i]) return
     const grade = gradeEstimate(it.q, value)
-    setAnswers((a) => ({ ...a, [i]: { value, grade } }))
+    setAnswers((a) => ({ ...a, [i]: { value, grade, marks } }))
     recordEstimate({ k: it.q.kind, s: it.q.street, t: it.q.answer, g: value }, grade === 'close', it.q.learnKey)
     setSession((s) => ({ ...s, est: s.est + 1, close: s.close + (grade === 'close' ? 1 : 0) }))
+    // Worksheet rows go straight on to the next row (the result shows in the row).
+    if (it.sheet) setAt(nextStop(items, i + 1))
+  }
+
+  const marksNow = draft.at === at ? draft.marks : zeros()
+  const submitPaint = () => {
+    const it = items[at]
+    const view = baseView(at)
+    if (it?.kind !== 'ask' || !it.q.range || !view || answers[at]) return
+    if (!marksNow.some((m, c) => m > 0 && view.combos[c] > 1e-6)) return
+    answer(at, paintValue(it.q.range, marksNow, view), marksNow.slice())
   }
 
   const next = () => setAt((x) => nextStop(items, x + 1))
 
+  const playOn = async (idx: number, action: number, override: boolean) => {
+    const it = items[idx]
+    if (!dealt || it?.kind !== 'decide') return
+    const after = advance(dealt.f, it.spot.st, { action })!
+    if (it.spot.st.node.actions[action].kind === 'fold') {
+      setEnded(after)
+      setAt(items.length)
+      return
+    }
+    if (override) setDecisions((d) => ({ ...d, [idx]: { ...d[idx], playedOn: action } }))
+    setBusy('Playing on…')
+    try {
+      const p = !override && pending.current?.key === idx ? pending.current.p : walkOn(dealt.h, after, currentPolicy(dealt.paint), memo.current, Math.random, hooksFor(dealt))
+      pending.current = null
+      const res = await p
+      show(dealt, res, items, idx + 1)
+      setBusy(null)
+    } catch (e) {
+      setBusy(null)
+      setError(describeRiverError(e))
+    }
+  }
+
   const decide = (action: number) => {
     const it = items[at]
-    if (!dealt || it?.kind !== 'decide' || decisions[at]) return
+    if (!dealt || it?.kind !== 'decide' || decisions[at] || busy) return
     const spot = it.spot
-    const review = reviewDecision(dealt.h, spot, action, walkProgress().detail)
+    const end = dealt.feedback === 'end'
+    // At the end of the hand there is no "more or less than equity" question (it would give the answer away).
+    const review = reviewDecision(dealt.h, spot, action, end ? 'key' : walkProgress().detail)
     setDecisions((d) => ({ ...d, [at]: { action, review, sign: null } }))
     const g = review.graded
     recordDecision({ s: spot.street, l: g.evLoss ?? null, p: spot.potNow / CHIPS_PER_BB }, againstPrice(spot, action, g))
     setSession((s) => ({ ...s, decisions: s.decisions + (g.evLoss !== undefined ? 1 : 0), lost: s.lost + (g.evLoss ?? 0) }))
+    if (end) {
+      // Locked in: the hand moves on with no feedback.
+      void playOn(at, action, false)
+      return
+    }
     // Work out the rest of the hand while you read the feedback.
     if (spot.st.node.actions[action].kind !== 'fold') {
-      const p = walkOn(dealt.h, advance(dealt.f, spot.st, { action })!, currentPolicy(), memo.current, Math.random, hooksFor(dealt))
+      const p = walkOn(dealt.h, advance(dealt.f, spot.st, { action })!, currentPolicy(dealt.paint), memo.current, Math.random, hooksFor(dealt))
       p.catch(() => {})
       pending.current = { key: at, p }
     }
@@ -251,32 +371,10 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
     setSession((s) => ({ ...s, est: s.est + 1, close: s.close + (value === q.answer ? 1 : 0) }))
   }
 
-  const carryOn = async (override?: number) => {
-    const it = items[at]
+  const carryOn = (override?: number) => {
     const dcs = decisions[at]
-    if (!dealt || !dcs || it?.kind !== 'decide' || busy) return
-    const action = override ?? dcs.action
-    const after = advance(dealt.f, it.spot.st, { action })!
-    if (it.spot.st.node.actions[action].kind === 'fold') {
-      setEnded(after)
-      setAt(items.length)
-      return
-    }
-    if (override !== undefined) setDecisions((d) => ({ ...d, [at]: { ...dcs, playedOn: override } }))
-    setBusy('Playing on…')
-    try {
-      const p =
-        override === undefined && pending.current?.key === at
-          ? pending.current.p
-          : walkOn(dealt.h, after, currentPolicy(), memo.current, Math.random, hooksFor(dealt))
-      pending.current = null
-      const res = await p
-      show(dealt, res, items, at + 1)
-      setBusy(null)
-    } catch (e) {
-      setBusy(null)
-      setError(describeRiverError(e))
-    }
+    if (!dcs || busy) return
+    void playOn(at, override ?? dcs.action, override !== undefined)
   }
 
   const over = !!ended && at >= items.length
@@ -288,16 +386,18 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
     }
   }, [over, ended])
 
-  // Keep the step that waits for you in view.
-  useEffect(() => {
-    document.querySelector('.walk .step.current')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  }, [at, decisions])
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || busy || !dealt) return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A') return
+      if (peek !== null) {
+        if (e.key === 'Escape' || e.key === 'Enter') {
+          e.preventDefault()
+          setPeek(null)
+        }
+        return
+      }
       const it = items[at]
       if (it?.kind === 'decide' && !decisions[at]) {
         const k = Number(e.key)
@@ -306,12 +406,15 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
         if (over) {
           e.preventDefault()
           void deal()
-        } else if (it?.kind === 'ask' && answers[at]) {
+        } else if (it?.kind === 'ask' && answers[at] && !it.sheet) {
           e.preventDefault()
           next()
-        } else if (it?.kind === 'decide' && decisions[at] && (!decisions[at].review.realize || decisions[at].sign !== null)) {
+        } else if (it?.kind === 'ask' && !answers[at] && dealt.paint && it.q.range && e.key === 'Enter') {
           e.preventDefault()
-          void carryOn()
+          submitPaint()
+        } else if (it?.kind === 'decide' && decisions[at] && dealt.feedback === 'step' && (!decisions[at].review.realize || decisions[at].sign !== null)) {
+          e.preventDefault()
+          carryOn()
         }
       }
     }
@@ -319,21 +422,60 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  const settingsText = `${progress.detail === 'key' ? 'Key steps' : 'Every step'} · ${progress.rangeInput === 'paint' ? 'paint ranges' : 'type percentages'} · feedback ${progress.feedback === 'step' ? 'after each step' : 'at the end'}`
+  const later = dealt && (dealt.feedback !== progress.feedback || dealt.paint !== (progress.rangeInput === 'paint'))
+
   return (
     <div className="walk">
-      <div className="stats">
-        <Stat label="Hands" value={session.hands} />
-        <Stat label="Estimates close" value={session.est ? pct(session.close / session.est) : '–'} />
-        <Stat label="EV lost per decision" value={session.decisions ? bbText(session.lost / session.decisions, 2) : '–'} />
-      </div>
-      <div className="btn-row small" style={{ marginBottom: 12 }}>
-        <span className="muted">Detail:</span>
-        {(['key', 'every'] as Detail[]).map((x) => (
-          <button key={x} className={`chip${progress.detail === x ? ' on' : ''}`} aria-pressed={progress.detail === x} onClick={() => setDetail(x)}>
-            {x === 'key' ? 'Key steps' : 'Every step'}
-          </button>
-        ))}
-        <span className="muted">{progress.detail === 'key' ? 'about 6–9 questions a hand' : 'every number, every action'}</span>
+      <div className="walk-head">
+        <p className="walk-stats small">
+          <span>
+            Hands <b className="num">{session.hands}</b>
+          </span>
+          <span>
+            Estimates close <b className="num">{session.est ? pct(session.close / session.est) : '–'}</b>
+          </span>
+          <span>
+            EV lost per decision <b className="num">{session.decisions ? bbText(session.lost / session.decisions, 2) : '–'}</b>
+          </span>
+        </p>
+        <details className="walk-settings">
+          <summary className="small">
+            Settings: <span className="muted">{settingsText}</span>
+          </summary>
+          <div className="walk-settings-body">
+            <SettingRow
+              label="Detail"
+              items={[
+                ['key', 'Key steps'],
+                ['every', 'Every step'],
+              ]}
+              on={progress.detail}
+              onPick={(v) => setDetail(v as 'key' | 'every')}
+            />
+            <SettingRow
+              label="Range questions"
+              items={[
+                ['paint', 'Paint the range'],
+                ['type', 'Type a percentage'],
+              ]}
+              on={progress.rangeInput}
+              onPick={(v) => setRangeInput(v as 'paint' | 'type')}
+            />
+            <SettingRow
+              label="Feedback"
+              items={[
+                ['step', 'After each step'],
+                ['end', 'At the end of the hand'],
+              ]}
+              on={progress.feedback}
+              onPick={(v) => setFeedback(v as FeedbackMode)}
+            />
+            <p className="muted small" style={{ margin: 0 }}>
+              Detail applies from the next question; range questions and feedback from the next hand{later ? ' (this hand keeps the old ones)' : ''}.
+            </p>
+          </div>
+        </details>
       </div>
       {error && (
         <Panel title="Something went wrong">
@@ -347,27 +489,39 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
       )}
       {dealt && (
         <HandView
-          dealt={dealt}
-          items={items}
-          at={at}
-          answers={answers}
-          decisions={decisions}
-          ended={over ? ended : null}
-          busy={busy}
-          onAnswer={answer}
-          onNext={next}
-          onDecide={decide}
-          onSign={answerSign}
-          onCarryOn={(o) => void carryOn(o)}
-          onDeal={() => void deal()}
+          ctx={{
+            dealt,
+            items,
+            at,
+            answers,
+            decisions,
+            ended: over ? ended : null,
+            hide: dealt.feedback === 'end' && !over,
+            busy,
+            trail,
+            baseView,
+            marksNow,
+            brush,
+            peek,
+            onMarks: (m) => setDraft({ at, marks: m }),
+            onBrush: setBrush,
+            onSubmitPaint: submitPaint,
+            onAnswer: answer,
+            onNext: next,
+            onDecide: decide,
+            onSign: answerSign,
+            onCarryOn: carryOn,
+            onDeal: () => void deal(),
+            onPeek: setPeek,
+          }}
         />
       )}
-      {busy && (
+      {busy && !dealt && (
         <p className="muted" role="status">
           {busy}
         </p>
       )}
-      <div className="btn-row">
+      <div className="btn-row" style={{ marginTop: 14 }}>
         <button className="btn btn-ghost btn-sm" onClick={onExit}>
           ← Change drill
         </button>
@@ -376,177 +530,561 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
   )
 }
 
-// ---------- The hand ----------
+function SettingRow({ label, items, on, onPick }: { label: string; items: [string, string][]; on: string; onPick: (v: string) => void }) {
+  return (
+    <div className="btn-row small">
+      <span className="muted">{label}:</span>
+      {items.map(([id, text]) => (
+        <button key={id} className={`chip${on === id ? ' on' : ''}`} aria-pressed={on === id} onClick={() => onPick(id)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  )
+}
 
-function HandView({
-  dealt,
-  items,
-  at,
-  answers,
-  decisions,
-  ended,
-  busy,
-  onAnswer,
-  onNext,
-  onDecide,
-  onSign,
-  onCarryOn,
-  onDeal,
-}: {
+// ---------- The hand: one stable screen ----------
+
+interface Ctx {
   dealt: Dealt
   items: Item[]
   at: number
   answers: Record<number, Answer>
   decisions: Record<number, Decision>
+  /** The final state once the hand is over. */
   ended: PfState | null
+  /** End-of-hand feedback while the hand is on: no true value is shown anywhere. */
+  hide: boolean
   busy: string | null
-  onAnswer: (i: number, v: number) => void
+  trail: BeliefTrail | null
+  baseView: (i: number) => ClassView | null
+  marksNow: number[]
+  brush: Brush
+  peek: number | null
+  onMarks: (m: number[]) => void
+  onBrush: (b: Brush) => void
+  onSubmitPaint: () => void
+  onAnswer: (i: number, v: number, marks?: number[]) => void
   onNext: () => void
   onDecide: (a: number) => void
   onSign: (v: number) => void
   onCarryOn: (override?: number) => void
   onDeal: () => void
-}) {
+  onPeek: (i: number | null) => void
+}
+
+const painted = (ctx: Ctx, it: Item): boolean => it.kind === 'ask' && !!it.q.range && ctx.dealt.paint
+
+function HandView({ ctx }: { ctx: Ctx }) {
+  const { dealt, items, at, answers, ended } = ctx
   const { h, index, f } = dealt
   const names = h.names
   const hero = h.hero
   const villain = (1 - hero) as 0 | 1
   const heroCards = holeOf(f, hero, h.hands[hero])
-  const visible = items.slice(0, Math.min(at, items.length - 1) + 1)
+  const last = ended ? items.length - 1 : Math.min(at, items.length - 1)
+  const visible = items.slice(0, last + 1)
   const preflopView = useMemo(() => ({ ...initialState(f), board: [] }), [f])
   let view: PfState = preflopView
-  for (const it of visible) if (it.kind !== 'ask' && it.st) view = it.st
-  if (ended) view = ended
-  const rows = visible.flatMap((it, i) => ((it.kind === 'note' || it.kind === 'ask') && it.row && (it.kind !== 'ask' || answers[i]) ? [it.row] : []))
+  let pfUpto = -1
+  for (const it of visible) {
+    if (it.kind !== 'street' && it.kind !== 'decide' && it.pfStep !== undefined) pfUpto = Math.max(pfUpto, it.pfStep)
+    if (it.st) view = it.st
+    if (it.kind === 'decide') view = it.spot.st
+  }
+  if (ended) {
+    view = ended
+    pfUpto = 99
+  }
   const shown: [number[] | null, number[] | null] = [null, null]
   shown[hero] = heroCards
   if (ended) shown[villain] = holeOf(f, villain, h.hands[villain])
   const potNow = view.pot + view.invested[0] + view.invested[1]
   const toCall = view.invested[villain] - view.invested[hero]
-  const lastDecide = items.reduce((m, it, i) => (it.kind === 'decide' ? i : m), -1)
+  const pfActs = useMemo(() => preflopActs(h, dealt.pre, pfUpto), [h, dealt.pre, pfUpto])
+  const segs = view.board.length ? postflopSegs(h, view) : []
+
+  // The range panel: the painter while a painted range question waits; the comparison after one (step feedback).
+  const cur = items[at]
+  const painting = !ended && ctx.peek === null && !!cur && painted(ctx, cur) && !answers[at]
+  const [openRange, setOpenRange] = useState(false)
+  const [openLedger, setOpenLedger] = useState(false)
+  const rangeOpen = openRange || painting || compareRow(ctx) >= 0
 
   return (
-    <Panel title={`${index.spot.label} · you are ${names[hero]}`} tag={<span className="tag">Work it out{dealt.ev ? '' : ' · no EVs on this flop'}</span>}>
-      <PostflopTable st={view} players={names} bottom={names[hero]} viewing={null} shown={shown} />
-      <p className="trainer-story">
-        You hold <strong>{heroCards.map(cardText).join(' ')}</strong> in the {names[hero]}.{' '}
-        <span className="muted">
-          {view.board.length ? `Pot ${fmtChips(potNow)}${toCall > 0 ? ` · ${fmtChips(toCall)} to call` : ''}` : `Pot at the flop ${fmtChips(f.pot)}`}
+    <div className="ws">
+      <div className="ws-title">
+        <h3>
+          {index.spot.label} · you are {names[hero]}
+        </h3>
+        <span className="tag">
+          Work it out{dealt.ev ? '' : ' · no EVs on this flop'}
+          {dealt.feedback === 'end' ? ' · feedback at the end' : ''}
         </span>
-      </p>
-      {!ended && <Funnel rows={rows} name={names[villain]} />}
-      <ol className="steps">
-        {visible.map((it, i) => {
-          if (it.kind === 'street')
-            return (
-              <li key={i} className="step-street">
-                {it.street === 'preflop' ? 'Preflop' : `${it.street[0].toUpperCase()}${it.street.slice(1)} ${it.cards.map(cardText).join(' ')}`}
-              </li>
-            )
-          if (it.kind === 'note')
-            return (
-              <li key={i} className="step step-note">
-                {it.text}
-              </li>
-            )
-          if (it.kind === 'ask')
-            return <AskStep key={i} q={it.q} given={answers[i]} current={i === at} onAnswer={(v) => onAnswer(i, v)} onNext={onNext} />
-          return (
-            <DecideStep
-              key={i}
-              dealt={dealt}
-              spot={it.spot}
-              dcs={decisions[i]}
-              current={i === at}
-              latest={i === lastDecide && !ended}
-              busy={!!busy}
-              onDecide={onDecide}
-              onSign={onSign}
-              onCarryOn={onCarryOn}
-            />
-          )
-        })}
-      </ol>
-      {ended && <HandSummary dealt={dealt} st={ended} items={items} answers={answers} decisions={decisions} rows={rows} busy={!!busy} onDeal={onDeal} />}
-    </Panel>
+      </div>
+      <div className="ws-bar" aria-label="The hand">
+        <span className="ws-bar-board">{view.board.length ? <Cards cards={view.board} size="sm" /> : <span className="muted small">Preflop</span>}</span>
+        <span className="ws-bar-you">
+          <span className="muted small">You</span> <Cards cards={heroCards} size="sm" />
+        </span>
+        <span className="ws-bar-pot small">
+          {view.board.length ? (
+            <>
+              Pot <b className="num">{fmtChips(potNow)}</b>
+              {toCall > 0 && (
+                <>
+                  {' '}
+                  · <b className="num">{fmtChips(toCall)}</b> to call
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              Pot at the flop <b className="num">{fmtChips(f.pot)}</b>
+            </>
+          )}
+        </span>
+      </div>
+      <div className="ws-table">
+        <PostflopTable st={view} players={names} bottom={names[hero]} viewing={null} shown={shown} />
+        <p className="ws-line small">
+          <span>
+            <b>Preflop</b> {pfActs.join(' · ') || '…'}
+          </span>
+          {segs.map((s, i) => (
+            <span key={i}>
+              {' — '}
+              <b>
+                {streetName(s.street)} {s.cards.map(cardText).join('')}
+              </b>
+              {s.acts.length ? `: ${s.acts.join(' · ')}` : ''}
+            </span>
+          ))}
+        </p>
+      </div>
+      <div className="ws-step">
+        <StepArea ctx={ctx} />
+      </div>
+      <aside className="ws-side">
+        <section className={`ws-sec${rangeOpen ? '' : ' closed'}`}>
+          <button type="button" className="ws-sec-head" aria-expanded={rangeOpen} onClick={() => setOpenRange(!rangeOpen)}>
+            <span>{painting ? `Mark ${names[villain]}’s hands` : ctx.trail ? `${names[villain]}’s range, as you have it` : `${names[villain]}’s range`}</span>
+            <span className="ws-sec-caret" aria-hidden>
+              ▾
+            </span>
+          </button>
+          <div className="ws-body">
+            <RangeSide ctx={ctx} />
+          </div>
+        </section>
+        <section className={`ws-sec${openLedger ? '' : ' closed'}`}>
+          <button type="button" className="ws-sec-head" aria-expanded={openLedger} onClick={() => setOpenLedger(!openLedger)}>
+            <span>Your numbers</span>
+            <span className="ws-sec-caret" aria-hidden>
+              ▾
+            </span>
+          </button>
+          <div className="ws-body">
+            <Ledger ctx={ctx} />
+          </div>
+        </section>
+      </aside>
+    </div>
   )
 }
 
 // ---------- The opponent's range ----------
 
-const TYPE_COLOUR: Record<HandType, string> = {
-  strong: 'var(--act-raise)',
-  top: 'var(--warn)',
-  pair: 'var(--info)',
-  draw: 'var(--good)',
-  air: 'color-mix(in srgb, var(--muted) 55%, var(--surface-2))',
+function RangeSide({ ctx }: { ctx: Ctx }) {
+  const { dealt, items, at, answers, ended, trail } = ctx
+  const V = dealt.h.names[1 - dealt.h.hero]
+  const cur = items[at]
+  const [truthAtEnd, setTruthAtEnd] = useState(false)
+  if (!ended && ctx.peek === null && cur?.kind === 'ask' && painted(ctx, cur)) {
+    const view = ctx.baseView(at)!
+    const a = answers[at]
+    if (!a)
+      return (
+        <Painter
+          key={at}
+          r={cur.q.range!}
+          view={view}
+          marks={ctx.marksNow}
+          onMarks={ctx.onMarks}
+          brush={ctx.brush}
+          onBrush={ctx.onBrush}
+          order={cur.q.street === 'preflop' ? strengthOrder(dealt.pre.eq) : null}
+          submitLabel={ctx.hide ? 'Lock it in' : 'Check'}
+          onSubmit={ctx.onSubmitPaint}
+        />
+      )
+  }
+  // After a painting with feedback per step: the comparison, while that step (or its worksheet) is current.
+  {
+    const k = compareRow(ctx)
+    const it = items[k]
+    if (k >= 0 && it?.kind === 'ask' && answers[k]?.marks) {
+      return (
+        <div>
+          <p className="small" style={{ margin: '0 0 6px' }}>
+            Your painting against the solver: <b>{it.q.range!.invert ? 'hands that continue' : `hands that ${it.q.range!.target}`}</b>.
+          </p>
+          <PaintCompare view={ctx.baseView(k)!} marks={answers[k].marks!} truth={it.q.range!.truth} label="Your painting against the solver" />
+        </div>
+      )
+    }
+  }
+  const last = ended ? items.length - 1 : at
+  const visibleRow = (i: number) => i <= last && (items[i].kind !== 'ask' || !!answers[i])
+  const trueRows = items.flatMap((it, i) => ((it.kind === 'note' || it.kind === 'ask') && it.row && visibleRow(i) ? [it.row] : []))
+  if (trail && !(ended && truthAtEnd)) {
+    const rows = trail.rows.filter((r) => visibleRow(r.index))
+    return (
+      <>
+        {ended && <TruthToggle truth={truthAtEnd} onPick={setTruthAtEnd} />}
+        <RangeView rows={rows} name={V} note="As you have painted it: the hands you excluded stay out, and actions you were not asked about follow the solution." />
+      </>
+    )
+  }
+  return (
+    <>
+      {ended && trail && <TruthToggle truth={truthAtEnd} onPick={setTruthAtEnd} />}
+      <RangeView rows={trueRows} name={V} />
+    </>
+  )
 }
 
-function TypeBar({ types }: { types: Record<HandType, number> }) {
-  const tot = HAND_TYPES.reduce((s, t) => s + types[t], 0)
+/** The painting whose comparison the range panel shows (feedback after each step), or −1. */
+function compareRow(ctx: Ctx): number {
+  const { items, at, answers, ended } = ctx
+  const cur = items[at]
+  if (ended || ctx.hide || ctx.peek !== null || !cur) return -1
+  if (cur.kind === 'ask' && answers[at]?.marks) return at
+  if (cur.kind === 'decide' || (cur.kind === 'ask' && cur.sheet)) return lastPaintedRow(ctx)
+  return -1
+}
+
+function lastPaintedRow(ctx: Ctx): number {
+  const k = ctx.items[ctx.at]?.kind === 'decide' ? ctx.at : decideAfter(ctx.items, ctx.at)
+  if (k < 0) return -1
+  const rows = sheetOf(ctx.items, k).filter((j) => ctx.answers[j]?.marks)
+  return rows.length ? rows[rows.length - 1] : -1
+}
+
+function TruthToggle({ truth, onPick }: { truth: boolean; onPick: (t: boolean) => void }) {
   return (
-    <div className="type-bar" role="img" aria-label={HAND_TYPES.map((t) => `${HAND_TYPE_LABEL[t]} ${pct(tot ? types[t] / tot : 0)}`).join(', ')}>
-      {HAND_TYPES.map((t) => (types[t] > 0 ? <span key={t} style={{ flexGrow: types[t], background: TYPE_COLOUR[t] }} title={`${HAND_TYPE_LABEL[t]}: ${pct(types[t] / tot)}`} /> : null))}
+    <div className="btn-row small" style={{ marginBottom: 8 }}>
+      <button className={`chip${!truth ? ' on' : ''}`} aria-pressed={!truth} onClick={() => onPick(false)}>
+        As you had it
+      </button>
+      <button className={`chip${truth ? ' on' : ''}`} aria-pressed={truth} onClick={() => onPick(true)}>
+        The true range
+      </button>
     </div>
   )
 }
 
-function Funnel({ rows, name }: { rows: FunnelRow[]; name: string }) {
-  const [grid, setGrid] = useState(false)
-  const ones = useMemo(() => Array.from({ length: 169 }, () => [1]), [])
-  if (!rows.length) return null
-  const last = rows[rows.length - 1]
-  const anyTypes = rows.some((r) => r.types)
+const ONES = Array.from({ length: 169 }, () => [1])
+
+function RangeView({ rows, name, note }: { rows: FunnelRow[]; name: string; note?: string }) {
+  const [pick, setPick] = useState<{ n: number; i: number } | null>(null)
+  if (!rows.length) return <p className="muted small">Their range shows here.</p>
+  const idx = pick && pick.n === rows.length ? pick.i : rows.length - 1
+  const r = rows[idx]
+  const go = (i: number) => setPick({ n: rows.length, i: Math.max(0, Math.min(rows.length - 1, i)) })
   return (
-    <details className="funnel" open>
-      <summary>
-        <strong>{name}’s range so far</strong> <span className="muted small">· {Math.round(last.combos).toLocaleString('en-US')} combos (your cards and the board removed)</span>
-      </summary>
-      {rows.map((r, i) => (
-        <div key={i} className="funnel-row">
-          <div className="funnel-head">
-            <span>{r.label}</span>
-            <span className="num muted">
-              {r.share !== undefined ? `${pct(r.share)} → ` : ''}
-              {Math.round(r.combos).toLocaleString('en-US')}
-            </span>
-          </div>
-          {r.types && <TypeBar types={r.types} />}
+    <div className="rv">
+      <div className="rv-head">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => go(idx - 1)} disabled={idx <= 0} aria-label="Earlier">
+          ‹
+        </button>
+        <div className="rv-label">
+          <span>{r.label}</span>
+          <span className="num muted small">
+            {r.share !== undefined ? `${pct(r.share)} → ` : ''}
+            {fmtN(r.combos)} combos · {idx + 1}/{rows.length}
+          </span>
         </div>
-      ))}
-      {anyTypes && (
-        <div className="type-legend small muted">
-          {HAND_TYPES.map((t) => (
-            <span key={t}>
-              <i className="swatch" style={{ background: TYPE_COLOUR[t] }} /> {HAND_TYPE_LABEL[t]}
-            </span>
-          ))}
-        </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => go(idx + 1)} disabled={idx >= rows.length - 1} aria-label="Later">
+          ›
+        </button>
+      </div>
+      <StrategyGrid strategy={ONES} colours={['var(--info)']} order={[0]} reach={r.grid} rangeHeight label={`${name} range: ${r.label}`} />
+      {r.types && (
+        <>
+          <TypeBar types={r.types} />
+          <TypeLegend />
+        </>
       )}
-      <button className="btn btn-ghost btn-sm" onClick={() => setGrid(!grid)} aria-expanded={grid}>
-        {grid ? 'Hide the grid' : `Show ${name}’s range as a grid`}
-      </button>
-      {grid && (
-        <div className="funnel-grid">
-          <StrategyGrid strategy={ones} colours={['var(--info)']} order={[0]} reach={last.grid} rangeHeight label={`${name} range`} />
-          <p className="muted small" style={{ margin: '6px 0 0' }}>
-            Each cell fills by how much of that hand is still in {name}’s range.
-          </p>
-        </div>
-      )}
-    </details>
+      <p className="muted small" style={{ margin: '4px 0 0' }}>
+        {note ?? `Each cell fills by how much of that hand is still in ${name}’s range (your cards and the board removed).`}
+      </p>
+    </div>
   )
 }
 
-// ---------- Questions ----------
+// ---------- Your numbers ----------
+
+const LEDGER_LABEL: Record<QKind, string> = {
+  pfShare: 'Their preflop range',
+  pfEquity: 'Preflop equity',
+  share: 'Their range',
+  bucket: 'What their range holds',
+  equity: 'Your equity',
+  beats: 'Share that beats you',
+  price: 'The price',
+  foldEq: 'Fold equity',
+  realize: 'More or less than equity',
+}
+const MARK: Record<EstGrade, { sym: string; tone: string; word: string }> = {
+  close: { sym: '✓', tone: 'good', word: 'close' },
+  near: { sym: '≈', tone: 'warn', word: 'in the right area' },
+  off: { sym: '✗', tone: 'bad', word: 'off' },
+}
+
+function askLabel(it: AskItem, V: string): string {
+  if ((it.q.kind === 'share' || it.q.kind === 'pfShare') && it.row) return `${V}: ${it.row.label.replace(/ on the \w+$/, '').toLowerCase()}`
+  return LEDGER_LABEL[it.q.kind]
+}
+
+function Ledger({ ctx }: { ctx: Ctx }) {
+  const { dealt, items, at, answers, decisions, ended, hide } = ctx
+  const V = dealt.h.names[1 - dealt.h.hero]
+  const box = useRef<HTMLDivElement>(null)
+  const last = ended ? items.length - 1 : Math.min(at, items.length - 1)
+  const lines: ReactNode[] = items.slice(0, last + 1).flatMap((it, i): ReactNode[] => {
+    if (it.kind === 'street') {
+      return [
+        <li key={i} className="lg-street">
+          {it.street === 'preflop' ? 'Preflop' : `${streetName(it.street)} ${it.cards.map(cardText).join('')}`}
+        </li>,
+      ]
+    } else if (it.kind === 'note') {
+      const text = hide ? (it.plain ?? it.text) : it.text
+      const value = it.sheet && !(hide && it.sheet.secret) ? pct(it.sheet.value) : null
+      return [
+        <li key={i}>
+          <button type="button" className={`lg-line note${ctx.peek === i ? ' on' : ''}`} onClick={() => ctx.onPeek(i)} title={text}>
+            <span className="lg-label">{it.sheet ? `${LEDGER_LABEL[it.sheet.kind]} (worked)` : text}</span>
+            {value && <span className="lg-val num">{value}</span>}
+          </button>
+        </li>,
+      ]
+    } else if (it.kind === 'ask') {
+      const a = answers[i]
+      if (!a) return []
+      const m = MARK[a.grade]
+      const valueOf = (x: number) => (it.q.unit === '%' ? pct(x) : (it.q.choices?.find((c) => c.value === x)?.label ?? String(x)))
+      return [
+        <li key={i}>
+          <button type="button" className={`lg-line${ctx.peek === i ? ' on' : ''}`} onClick={() => ctx.onPeek(i)}>
+            <span className="lg-label">{askLabel(it, V)}</span>
+            <span className="lg-val num">{valueOf(a.value)}</span>
+            {hide ? (
+              <span className="lg-true muted">locked</span>
+            ) : (
+              <span className={`lg-true num ${m.tone}`} aria-label={`true ${valueOf(it.q.answer)}, ${m.word}`}>
+                {valueOf(it.q.answer)} {m.sym}
+              </span>
+            )}
+          </button>
+        </li>,
+      ]
+    } else {
+      const d = decisions[i]
+      if (!d) return []
+      const node = it.spot.st.node as PfDecision
+      const lab = (a: number) => actionLabel(node.actions[a], it.spot.st, dealt.hero)
+      const g = d.review.graded
+      const best = g.best ?? g.mix.indexOf(Math.max(...g.mix))
+      const tone = GRADE_INFO[g.grade].tone
+      const ok = d.sign !== null && d.review.realize ? d.sign === d.review.realize.answer : null
+      return [
+        <li key={i}>
+          <button type="button" className={`lg-line decision${ctx.peek === i ? ' on' : ''}`} onClick={() => ctx.onPeek(i)}>
+            <span className="lg-label">You: {lab(d.action)}</span>
+            {hide ? (
+              <span className="lg-true muted">locked</span>
+            ) : (
+              <span className={`lg-true num ${tone}`}>
+                {g.evLoss !== undefined ? (g.evLoss < 0.005 ? `best ✓` : `best ${lab(best).toLowerCase()} · −${g.evLoss.toFixed(2)}bb`) : `${pct(g.freq)} freq.`}
+              </span>
+            )}
+          </button>
+        </li>,
+        ...(ok === null
+          ? []
+          : [
+              <li key={`${i}r`}>
+                <button type="button" className="lg-line" onClick={() => ctx.onPeek(i)}>
+                  <span className="lg-label">More or less than equity</span>
+                  <span className={`lg-true ${ok ? 'good' : 'bad'}`}>{ok ? 'right ✓' : 'wrong ✗'}</span>
+                </button>
+              </li>,
+            ]),
+      ]
+    }
+  })
+  const n = lines.length
+  useEffect(() => {
+    const el = box.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [n])
+  return (
+    <div className="ledger" ref={box}>
+      <ol>{lines}</ol>
+      {hide && <p className="muted small" style={{ margin: '6px 0 0' }}>The true numbers show when the hand is over.</p>}
+    </div>
+  )
+}
+
+// ---------- The current step ----------
+
+function StepArea({ ctx }: { ctx: Ctx }) {
+  const { items, at, ended, peek } = ctx
+  const ref = useRef<HTMLDivElement>(null)
+  // Keep the step that waits for you in view (on a phone it can be below the table).
+  const over = !!ended
+  useEffect(() => {
+    // At the end of the hand, from the top of the debrief or summary.
+    ref.current?.scrollIntoView({ block: over ? 'start' : 'nearest' })
+  }, [at, peek, over])
+  if (peek !== null) return <div ref={ref}><PeekCard ctx={ctx} i={peek} /></div>
+  if (ended) {
+    return (
+      <div ref={ref} className="ws-card">
+        {ctx.trail && <Debrief ctx={ctx} />}
+        <HandSummary ctx={ctx} st={ended} />
+      </div>
+    )
+  }
+  const it = items[at]
+  if (!it) return <div ref={ref} className="ws-card muted">{ctx.busy ?? 'Playing on…'}</div>
+  if (it.kind === 'decide' || (it.kind === 'ask' && it.sheet)) {
+    const k = it.kind === 'decide' ? at : decideAfter(items, at)
+    return (
+      <div ref={ref}>
+        <Worksheet ctx={ctx} k={k} live />
+      </div>
+    )
+  }
+  if (it.kind === 'ask') return <div ref={ref}><AskCard ctx={ctx} i={at} /></div>
+  return <div ref={ref} className="ws-card muted">{ctx.busy ?? '…'}</div>
+}
+
+/** What happened since your last step (opponent actions told rather than asked, new cards). */
+function Recent({ ctx, i }: { ctx: Ctx; i: number }) {
+  const { items, hide } = ctx
+  const out: string[] = []
+  for (let j = i - 1; j >= 0; j--) {
+    const it = items[j]
+    if (isBlocking(it)) break
+    if (it.kind === 'street') {
+      if (it.street !== 'preflop') out.unshift(`${streetName(it.street)}: ${it.cards.map(cardText).join(' ')}.`)
+    }
+    else if (it.kind === 'note' && !it.sheet) out.unshift(hide ? (it.plain ?? it.text) : it.text)
+  }
+  if (!out.length) return null
+  return (
+    <ul className="ws-recent small">
+      {out.slice(-4).map((t, k) => (
+        <li key={k}>{t}</li>
+      ))}
+    </ul>
+  )
+}
+
+function PctForm({ label, onValue, autoFocus = true }: { label: string; onValue: (v: number) => void; autoFocus?: boolean }) {
+  const [text, setText] = useState('')
+  const submit = () => {
+    const raw = Number(text.replace('−', '-').replace('%', '').replace(',', '.').trim())
+    if (!text.trim() || !Number.isFinite(raw)) return
+    onValue(Math.max(0, Math.min(1, raw / 100)))
+  }
+  return (
+    <form
+      className="btn-row pct-form"
+      onSubmit={(e) => {
+        e.preventDefault()
+        submit()
+      }}
+    >
+      <input className="field" style={{ width: 90 }} inputMode="decimal" autoFocus={autoFocus} value={text} onChange={(e) => setText(e.target.value)} aria-label={label} />
+      <span className="muted">%</span>
+      <button className="btn btn-sm btn-primary" type="submit" disabled={!text.trim()}>
+        Check
+      </button>
+    </form>
+  )
+}
+
+const valueText = (q: Question, v: number) => (q.unit === '%' ? pct(v) : (q.choices?.find((c) => c.value === v)?.label ?? String(v)))
+
+function AskCard({ ctx, i }: { ctx: Ctx; i: number }) {
+  const it = ctx.items[i] as AskItem
+  const q = it.q
+  const a = ctx.answers[i]
+  const paint = painted(ctx, it)
+  return (
+    <div className="ws-card current">
+      <Recent ctx={ctx} i={i} />
+      <div className="ws-card-head">
+        <span className="tag">{streetName(q.street)}</span> <span className="muted small">{KIND_LABEL[q.kind]}</span>
+      </div>
+      <p className="step-q">{paint ? q.range!.prompt : q.text}</p>
+      {!a ? (
+        paint ? (
+          <p className="muted small paint-hint">
+            Mark them on the grid under “Mark {ctx.dealt.h.names[1 - ctx.dealt.h.hero]}’s hands”: All, Some (counts half) or None, by clicking or dragging. Only hands still in their range can be
+            marked.
+          </p>
+        ) : q.unit === 'choice' ? (
+          <div className="btn-row">
+            {q.choices!.map((c) => (
+              <button key={c.value} className="btn btn-sm" onClick={() => ctx.onAnswer(i, c.value)}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <PctForm key={i} label={q.text} onValue={(v) => ctx.onAnswer(i, v)} />
+        )
+      ) : (
+        <>
+          <AnswerResult ctx={ctx} i={i} />
+          <button className="btn btn-sm btn-primary" autoFocus onClick={ctx.onNext} style={{ marginTop: 10 }}>
+            Next →
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** The result of an answered question: "Locked in" while the truth is hidden, else the graded result. */
+function AnswerResult({ ctx, i, full }: { ctx: Ctx; i: number; full?: boolean }) {
+  const it = ctx.items[i] as AskItem
+  const a = ctx.answers[i]
+  if (ctx.hide) return <LockedIn text={it.q.range && a.marks ? lockedPaint(it.q, a) : valueText(it.q, a.value)} />
+  if (a.marks && it.q.range) return <PaintResult ctx={ctx} i={i} full={full} />
+  return <EstimateResult q={it.q} given={a} />
+}
+
+const lockedPaint = (q: Question, a: Answer) => (q.range!.invert ? `${pct(1 - a.value)} continue, so they fold ${pct(a.value)}` : `${pct(a.value)} of their range`)
+
+function LockedIn({ text }: { text: string }) {
+  return (
+    <p className="locked">
+      Locked in: <b>{text}</b>
+    </p>
+  )
+}
 
 const EST_INFO: Record<EstGrade, { label: string; tone: 'good' | 'warn' | 'bad' }> = {
   close: { label: 'Close', tone: 'good' },
   near: { label: 'In the right area', tone: 'warn' },
   off: { label: 'Off', tone: 'bad' },
 }
-
-const valueText = (q: Question, v: number) => (q.unit === '%' ? pct(v) : (q.choices?.find((c) => c.value === v)?.label ?? String(v)))
 
 function EstimateResult({ q, given }: { q: Question; given: Answer }) {
   const info = EST_INFO[given.grade]
@@ -570,124 +1108,212 @@ function EstimateResult({ q, given }: { q: Question; given: Answer }) {
   )
 }
 
-function AskStep({ q, given, current, onAnswer, onNext }: { q: Question; given?: Answer; current: boolean; onAnswer: (v: number) => void; onNext: () => void }) {
-  const [text, setText] = useState('')
-  const submit = () => {
-    const raw = Number(text.replace('−', '-').replace('%', '').replace(',', '.').trim())
-    if (!text.trim() || !Number.isFinite(raw)) return
-    onAnswer(Math.max(0, Math.min(1, raw / 100)))
-  }
+const names = (cs: number[], total: number) => `${cs.map((c) => HAND_CLASSES[c].name).join(', ')}${total > cs.length ? ` and ${total - cs.length} more (see the grid)` : ''}`
+
+/** A painting graded: your share against the solver's, the accuracy hand by hand, too wide and missed. */
+function PaintResult({ ctx, i, full }: { ctx: Ctx; i: number; full?: boolean }) {
+  const it = ctx.items[i] as AskItem
+  const q = it.q
+  const r = q.range!
+  const a = ctx.answers[i]
+  const view = ctx.baseView(i)!
+  const info = EST_INFO[a.grade]
+  const acc = paintAccuracy(view, a.marks!, r.truth)
+  const miss = paintMisses(view, a.marks!, r.truth)
+  const lw = lineWords(q, a.value)
+  const target = r.invert ? 'continue' : r.target
   return (
-    <li className={`step${current && !given ? ' current' : ''}`}>
-      <p className="step-q">{q.text}</p>
-      {given ? (
-        <>
-          <EstimateResult q={q} given={given} />
-          {current && (
-            <button className="btn btn-sm btn-primary" autoFocus onClick={onNext}>
-              Next →
-            </button>
-          )}
-        </>
-      ) : q.unit === 'choice' ? (
-        <div className="btn-row">
-          {q.choices!.map((c) => (
-            <button key={c.value} className="btn btn-sm" onClick={() => onAnswer(c.value)}>
-              {c.label}
-            </button>
-          ))}
-        </div>
-      ) : (
-        <form
-          className="btn-row"
-          onSubmit={(e) => {
-            e.preventDefault()
-            submit()
-          }}
-        >
-          <input
-            className="field"
-            style={{ width: 90 }}
-            inputMode="decimal"
-            autoFocus={current}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            aria-label={q.text}
-          />
-          <span className="muted">%</span>
-          <button className="btn btn-sm btn-primary" type="submit" disabled={!text.trim()}>
-            Check
-          </button>
-        </form>
+    <div className={`step-result tone-${info.tone}`}>
+      <div>
+        <strong>{info.label}</strong>
+        <span className="muted">
+          {' '}
+          ·{' '}
+          {r.invert
+            ? `you marked ${pct(1 - a.value)} as continuing, so they fold ${pct(a.value)}; in truth they fold ${pct(q.answer)}`
+            : `you marked ${pct(a.value)} of their range; the solver’s share is ${pct(q.answer)}`}
+          {` (${errorWords(q, a.value).toLowerCase()})`}
+        </span>
+      </div>
+      <p style={{ margin: '6px 0 0' }}>
+        Hand by hand: <b>{pct(acc)}</b> accurate <span className="muted small">(1 − the combo-weighted gap between your marks and the solver’s share for each hand)</span>
+      </p>
+      {miss.tooWide.length > 0 && (
+        <p className="paint-list">
+          <i className="swatch ring-wide" /> <b>Too wide</b> <span className="muted">(you marked them; they {target} with them 25% of the time or less):</span> {names(miss.tooWide, miss.tooWideCount)}
+        </p>
       )}
-    </li>
+      {miss.missed.length > 0 && (
+        <p className="paint-list">
+          <i className="swatch ring-missed" /> <b>Missed</b> <span className="muted">(you left them out; they {target} with them 75% of the time or more):</span> {names(miss.missed, miss.missedCount)}
+        </p>
+      )}
+      {!miss.tooWide.length && !miss.missed.length && <p className="paint-list muted">No hand marked against a clear “no”, and none left out against a clear “yes”.</p>}
+      {lw && <p className={`line-verdict ${lw.ok ? 'good' : 'bad'}`}>{lw.text}</p>}
+      <ul>
+        {q.working.filter(Boolean).map((w, j) => (
+          <li key={j}>{w}</li>
+        ))}
+      </ul>
+      {full && <PaintCompare view={view} marks={a.marks!} truth={r.truth} label="Your painting against the solver" />}
+      {full && ctx.trail && it.row && <BeliefVsTrue ctx={ctx} i={i} />}
+    </div>
   )
 }
 
-// ---------- Decisions ----------
+/** End-of-hand feedback: their range after the action as you had it, against the true one. */
+function BeliefVsTrue({ ctx, i }: { ctx: Ctx; i: number }) {
+  const it = ctx.items[i] as AskItem
+  const mine = ctx.trail!.rows.find((r) => r.index === i)
+  if (!mine || !it.row) return null
+  return (
+    <div className="bvt">
+      <div className="why-title" style={{ marginTop: 10 }}>
+        Their range after this action
+      </div>
+      <div className="bvt-grids">
+        <div>
+          <div className="small">
+            As you had it · <span className="num">{fmtN(mine.combos)}</span> combos
+          </div>
+          <StrategyGrid strategy={ONES} colours={['var(--info)']} order={[0]} reach={mine.grid} rangeHeight label="Their range as you had it" />
+          {mine.types && <TypeBar types={mine.types} />}
+        </div>
+        <div>
+          <div className="small">
+            True · <span className="num">{fmtN(it.row.combos)}</span> combos
+          </div>
+          <StrategyGrid strategy={ONES} colours={['var(--info)']} order={[0]} reach={it.row.grid} rangeHeight label="Their true range" />
+          {it.row.types && <TypeBar types={it.row.types} />}
+        </div>
+      </div>
+    </div>
+  )
+}
 
-function DecideStep({
-  dealt,
-  spot,
-  dcs,
-  current,
-  latest,
-  busy,
-  onDecide,
-  onSign,
-  onCarryOn,
-}: {
-  dealt: Dealt
-  spot: DecisionSpot
-  dcs?: Decision
-  current: boolean
-  latest: boolean
-  busy: boolean
-  onDecide: (a: number) => void
-  onSign: (v: number) => void
-  onCarryOn: (override?: number) => void
-}) {
+// ---------- Decisions: one worksheet ----------
+
+function Worksheet({ ctx, k, live }: { ctx: Ctx; k: number; live: boolean }) {
+  const { dealt, items, at, busy } = ctx
+  const it = items[k] as Extract<Item, { kind: 'decide' }>
+  const spot = it.spot
   const st = spot.st
   const node = st.node as PfDecision
-  const hero = dealt.hero
-  const labels = node.actions.map((a) => actionLabel(a, st, hero))
+  const labels = node.actions.map((a) => actionLabel(a, st, dealt.hero))
   const colours = pfColours(node.actions)
+  const rows = sheetOf(items, k)
+  const dcs = ctx.decisions[k]
+  const rowsDone = !live || at === k
   const asking = dcs && dcs.review.realize && dcs.sign === null
+  const showTruth = !ctx.hide
   return (
-    <li className={`step${current && (!dcs || asking) ? ' current' : ''}`}>
-      <p className="step-q">
-        Your decision on the {spot.street}
-        {spot.toCall > 0 ? `: ${bbText(spot.toCall / CHIPS_PER_BB)} to call into ${bbText(spot.potNow / CHIPS_PER_BB)}` : `: pot ${bbText(spot.potNow / CHIPS_PER_BB)}`}
-      </p>
-      <div className="btn-row">
+    <div className={`ws-card worksheet${live ? ' current' : ''}`}>
+      {live && <Recent ctx={ctx} i={rows[0] ?? k} />}
+      <div className="ws-card-head">
+        <span className="tag">{streetName(spot.street)}</span>{' '}
+        <strong>
+          Your decision
+          {spot.toCall > 0 ? `: ${bbText(spot.toCall / CHIPS_PER_BB)} to call into ${bbText(spot.potNow / CHIPS_PER_BB)}` : `: pot ${bbText(spot.potNow / CHIPS_PER_BB)}`}
+        </strong>
+      </div>
+      <div className="ws-rows">
+        {rows.map((j) => (
+          <SheetRow key={j} ctx={ctx} i={j} live={live} />
+        ))}
+      </div>
+      <div className="btn-row ws-actions">
         {node.actions.map((_, i) => (
           <button
             key={i}
             className={`btn act-btn${dcs?.action === i ? ' chosen' : ''}`}
             style={{ borderColor: colours[i] }}
-            disabled={!!dcs}
-            autoFocus={current && !dcs && i === 0}
-            onClick={() => onDecide(i)}
+            disabled={!live || !rowsDone || !!dcs || !!busy}
+            autoFocus={live && rowsDone && !dcs && i === 0}
+            onClick={() => ctx.onDecide(i)}
           >
             <span className="q-key">{i + 1}</span> {labels[i]}
-            {dcs && !asking && <span className="num muted"> · {pct(dcs.review.graded.mix[i])}</span>}
+            {dcs && !asking && showTruth && <span className="num muted"> · {pct(dcs.review.graded.mix[i])}</span>}
           </button>
         ))}
       </div>
-      {asking && (
+      {live && !rowsDone && <p className="muted small" style={{ margin: '6px 0 0' }}>Work out the rows above first; then choose.</p>}
+      {dcs && ctx.hide && <LockedIn text={`${labels[dcs.action].toLowerCase()}${busy ? ' (playing on…)' : ''}`} />}
+      {live && asking && (
         <div style={{ marginTop: 10 }}>
           <p className="step-q">{dcs.review.realize!.text}</p>
           <div className="btn-row">
             {dcs.review.realize!.choices!.map((c) => (
-              <button key={c.value} className="btn btn-sm" autoFocus={c.value === 1} onClick={() => onSign(c.value)}>
+              <button key={c.value} className="btn btn-sm" autoFocus={c.value === 1} onClick={() => ctx.onSign(c.value)}>
                 {c.label}
               </button>
             ))}
           </div>
         </div>
       )}
-      {dcs && !asking && <Feedback spot={spot} labels={labels} dcs={dcs} latest={latest} busy={busy} onCarryOn={onCarryOn} />}
-    </li>
+      {dcs && !asking && showTruth && <Feedback spot={spot} labels={labels} dcs={dcs} live={live} busy={!!busy} onCarryOn={ctx.onCarryOn} />}
+    </div>
+  )
+}
+
+function SheetRow({ ctx, i, live }: { ctx: Ctx; i: number; live: boolean }) {
+  const it = ctx.items[i]
+  if (it.kind === 'note') {
+    const s = it.sheet!
+    const secret = s.secret && ctx.hide
+    return (
+      <div className="ws-row done worked">
+        <div className="ws-row-head">
+          <span className="ws-row-label">{KIND_LABEL[s.kind]}</span>
+          <span className="ws-row-val num">{secret ? '' : pct(s.value)}</span>
+        </div>
+        <p className="ws-row-q muted small">{secret ? (it.plain ?? '') : it.text}</p>
+      </div>
+    )
+  }
+  if (it.kind !== 'ask') return null
+  const q = it.q
+  const a = ctx.answers[i]
+  const current = live && i === ctx.at && !a
+  const paint = painted(ctx, it)
+  const m = a ? MARK[a.grade] : null
+  return (
+    <div className={`ws-row${current ? ' current' : ''}${a ? ' done' : ''}`}>
+      <div className="ws-row-head">
+        <span className="ws-row-label">{KIND_LABEL[q.kind]}</span>
+        {a && (
+          <span className="ws-row-val num">
+            {paint && q.range!.invert ? `they fold ${pct(a.value)}` : pct(a.value)}
+            {!ctx.hide && (
+              <span className={`ws-row-true ${m!.tone}`}>
+                {' '}
+                · true {pct(q.answer)} {m!.sym}
+              </span>
+            )}
+          </span>
+        )}
+      </div>
+      <p className="ws-row-q small">{paint ? q.range!.prompt : q.text}</p>
+      {current ? (
+        paint ? (
+          <p className="muted small paint-hint">Mark the hands that continue on the grid under “Mark {ctx.dealt.h.names[1 - ctx.dealt.h.hero]}’s hands”; fold equity is the rest.</p>
+        ) : (
+          <PctForm key={i} label={q.text} onValue={(v) => ctx.onAnswer(i, v)} />
+        )
+      ) : a ? (
+        ctx.hide ? (
+          <LockedIn text={paint && a.marks ? lockedPaint(q, a) : pct(a.value)} />
+        ) : (
+          <details className="ws-why">
+            <summary className="small">Why</summary>
+            <AnswerResult ctx={ctx} i={i} />
+          </details>
+        )
+      ) : (
+        <p className="muted small" style={{ margin: 0 }}>
+          After the row above.
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -695,14 +1321,14 @@ function Feedback({
   spot,
   labels,
   dcs,
-  latest,
+  live,
   busy,
   onCarryOn,
 }: {
   spot: DecisionSpot
   labels: string[]
   dcs: Decision
-  latest: boolean
+  live: boolean
   busy: boolean
   onCarryOn: (override?: number) => void
 }) {
@@ -787,7 +1413,7 @@ function Feedback({
         </p>
       )}
       {dcs.playedOn !== undefined && <p className="muted small">You played on with {labels[dcs.playedOn].toLowerCase()} to see the rest of the hand.</p>}
-      {latest && (
+      {live && (
         <div className="btn-row" style={{ marginTop: 10 }}>
           <button className="btn btn-primary" autoFocus onClick={() => onCarryOn()} disabled={busy}>
             {fold ? 'Finish the hand' : busy ? 'Playing on…' : 'Continue the hand →'}
@@ -843,27 +1469,188 @@ function Waterfall({ b, title }: { b: Breakdown; title: string }) {
   )
 }
 
+// ---------- A past step, opened from the ledger ----------
+
+function PeekCard({ ctx, i }: { ctx: Ctx; i: number }) {
+  const it = ctx.items[i]
+  const back = (
+    <button className="btn btn-sm" autoFocus onClick={() => ctx.onPeek(null)}>
+      ← Back to the hand
+    </button>
+  )
+  let body: ReactNode = null
+  if (it.kind === 'decide') {
+    body = <Worksheet ctx={ctx} k={i} live={false} />
+  } else if (it.kind === 'ask') {
+    const a = ctx.answers[i]
+    body = (
+      <div className="ws-card">
+        <div className="ws-card-head">
+          <span className="tag">{streetName(it.q.street)}</span> <span className="muted small">{KIND_LABEL[it.q.kind]}</span>
+        </div>
+        <p className="step-q">{painted(ctx, it) ? it.q.range!.prompt : it.q.text}</p>
+        {a ? <AnswerResult ctx={ctx} i={i} full /> : <p className="muted">Not answered yet.</p>}
+      </div>
+    )
+  } else if (it.kind === 'note') {
+    body = (
+      <div className="ws-card">
+        <div className="ws-card-head">
+          <span className="tag">{streetName(it.street)}</span>
+        </div>
+        <p style={{ margin: 0 }}>{ctx.hide ? (it.plain ?? it.text) : it.text}</p>
+      </div>
+    )
+  }
+  return (
+    <div className="peek">
+      <div className="btn-row peek-bar">
+        {back}
+        <span className="muted small">A past step{ctx.ended ? '' : '; the hand waits where you left it'}.</span>
+      </div>
+      {body}
+    </div>
+  )
+}
+
 // ---------- The end of the hand ----------
 
-function HandSummary({
-  dealt,
-  st,
-  items,
-  answers,
-  decisions,
-  rows,
-  busy,
-  onDeal,
-}: {
-  dealt: Dealt
-  st: PfState
-  items: Item[]
-  answers: Record<number, Answer>
-  decisions: Record<number, Decision>
-  rows: FunnelRow[]
-  busy: boolean
-  onDeal: () => void
-}) {
+function typeMixText(t: Record<HandType, number>): string {
+  const tot = HAND_TYPES.reduce((s, k) => s + t[k], 0)
+  if (tot <= 0) return '–'
+  return HAND_TYPES.filter((k) => t[k] / tot >= 0.05)
+    .map((k) => `${HAND_TYPE_LABEL[k].toLowerCase()} ${pct(t[k] / tot)}`)
+    .join(', ')
+}
+
+const signedPts = (x: number) => `${x >= 0 ? '+' : '−'}${Math.abs(Math.round(x * 100))} pts`
+
+/** End-of-hand feedback: per decision, where the numbers came from; one sentence naming the first number that was off. */
+function Debrief({ ctx }: { ctx: Ctx }) {
+  const { dealt, items, answers, decisions, trail } = ctx
+  const V = dealt.h.names[1 - dealt.h.hero]
+  const steps: ChainStep[] = []
+  const chains: DecisionChain[] = []
+  items.forEach((it, i) => {
+    if (it.kind === 'ask' && answers[i]) steps.push({ index: i, street: it.q.street, kind: it.q.kind, given: answers[i].value, truth: it.q.answer, grade: answers[i].grade })
+    if (it.kind === 'decide' && decisions[i]) {
+      const b = trail!.before[i]
+      if (!b || b.kind !== 'post') return
+      const sheet = sheetOf(items, i).flatMap((j) => {
+        const x = items[j]
+        return x.kind === 'ask' ? [{ q: x.q, given: answers[j]?.value ?? null }] : []
+      })
+      chains.push(decisionChain(dealt.h, i, it.spot, b.w, sheet, decisions[i].action, decisions[i].review.graded))
+    }
+  })
+  const verdict = debriefVerdict(steps, chains)
+  return (
+    <div className="debrief">
+      <div className="why-title">Where it went</div>
+      <p className="debrief-verdict">{verdict}</p>
+      {trail!.phantom >= 0.5 && (
+        <p className="muted small">
+          Your preflop picture gave {V} about {fmtN(trail!.phantom)} combos they never hold in this spot (they are outside the solved range); they were left out from the flop on.
+        </p>
+      )}
+      {trail!.emptied.length > 0 && (
+        <p className="warn small">
+          {trail!.emptied.length === 1 ? 'One of your paintings' : `${trail!.emptied.length} of your paintings`} would have left {V} with no hands at all, so the range before it was kept.
+        </p>
+      )}
+      {chains.map((c) => (
+        <ChainCard key={c.index} c={c} V={V} onOpen={() => ctx.onPeek(c.index)} />
+      ))}
+      <p className="muted small">Open any line under “Your numbers” for the full feedback of that step.</p>
+    </div>
+  )
+}
+
+function ChainCard({ c, V, onOpen }: { c: DecisionChain; V: string; onOpen: () => void }) {
+  const e = c.equity
+  const eqName = e.kind === 'beats' ? 'Share that beats you' : 'Your equity'
+  const loss = c.action.evLoss
+  return (
+    <div className="chain">
+      <div className="chain-head">
+        <strong>{streetName(c.street)} decision</strong>
+        <button className="btn btn-ghost btn-sm" onClick={onOpen}>
+          Open
+        </button>
+      </div>
+      <div className="table-scroll">
+        <table className="data chain-table">
+          <thead>
+            <tr>
+              <th />
+              <th>You said</th>
+              <th>Your range</th>
+              <th>True</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>{V}’s range</td>
+              <td className="muted">–</td>
+              <td className="num">{fmtN(c.range.believed)} combos</td>
+              <td className="num">
+                {fmtN(c.range.truth)} combos <span className="muted">· {pct(c.range.overlap)} overlap</span>
+              </td>
+            </tr>
+            <tr>
+              <td>{eqName}</td>
+              <td className="num">{e.given !== null ? pct(e.given) : <span className="muted">–</span>}</td>
+              <td className="num">{pct(e.believed)}</td>
+              <td className="num">{pct(e.truth)}</td>
+            </tr>
+            {c.price && (
+              <tr>
+                <td>The price</td>
+                <td className="num">{c.price.given !== null ? pct(c.price.given) : <span className="muted">–</span>}</td>
+                <td className="muted">–</td>
+                <td className="num">{pct(c.price.truth)}</td>
+              </tr>
+            )}
+            {c.foldEq && (
+              <tr>
+                <td>Fold equity</td>
+                <td className="num">{c.foldEq.given !== null ? pct(c.foldEq.given) : <span className="muted">–</span>}</td>
+                <td className="muted">–</td>
+                <td className="num">{pct(c.foldEq.truth)}</td>
+              </tr>
+            )}
+            <tr>
+              <td>Action</td>
+              <td>{c.action.yours}</td>
+              <td className="muted">–</td>
+              <td className={loss === null ? '' : loss >= 0.1 ? 'bad' : loss >= 0.005 ? 'warn' : 'good'}>
+                {c.action.best ?? '–'}
+                {loss !== null ? (loss < 0.005 ? ' (yours is as good)' : ` (you gave up ${bbText(loss, 2)})`) : ''}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="small" style={{ margin: '6px 0 0' }}>
+        {e.kind === 'beats' ? 'Share that beats you' : 'Equity'}: {signedPts(e.believed - e.truth)} from your picture of the range
+        {e.given !== null ? `, ${signedPts(e.given - e.believed)} from the estimate itself` : ' (not asked here)'}.
+      </p>
+      <div className="chain-types small">
+        <div>
+          <span className="muted">Your range:</span> {typeMixText(c.range.believedTypes)}
+          <TypeBar types={c.range.believedTypes} />
+        </div>
+        <div>
+          <span className="muted">True:</span> {typeMixText(c.range.trueTypes)}
+          <TypeBar types={c.range.trueTypes} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function HandSummary({ ctx, st }: { ctx: Ctx; st: PfState }) {
+  const { dealt, items, answers, decisions, busy, onDeal } = ctx
   const { h, f } = dealt
   const names = h.names
   const hero = h.hero
@@ -894,7 +1681,7 @@ function HandSummary({
   const link = `#/solver?${new URLSearchParams({ pf: dealt.spot, f: dealt.rec.flop, pl: lineTokens(st).join('-') }).toString()}`
   const read = readHand(villainCards, st.board.length >= 3 ? st.board : f.flop)
   return (
-    <div className={`q-feedback ${net >= 0 ? 'ok' : 'no'}`} style={{ marginTop: 14 }}>
+    <div className={`q-feedback hand-summary ${net >= 0 ? 'ok' : 'no'}`} style={{ marginTop: ctx.trail ? 14 : 0 }}>
       <div className={`q-verdict ${net > 0 ? 'good' : net < 0 ? 'bad' : ''}`}>
         {result}{' '}
         <span className="muted" style={{ fontWeight: 500 }}>
@@ -905,6 +1692,14 @@ function HandSummary({
       <p style={{ margin: '6px 0 10px' }}>
         {V} held <strong>{villainCards.map(cardText).join(' ')}</strong> ({read.made}). One hand does not decide whether a play was right: the range does.
       </p>
+      <div className="btn-row" style={{ marginBottom: 10 }}>
+        <button className="btn btn-primary" autoFocus onClick={onDeal} disabled={!!busy}>
+          Next hand
+        </button>
+        <a className="btn btn-ghost" href={link}>
+          Replay in the solver
+        </a>
+      </div>
       {decs.length > 0 && (
         <div className="table-scroll">
           <table className="data">
@@ -966,21 +1761,8 @@ function HandSummary({
           </table>
         </div>
       )}
-      {rows.length > 0 && (
-        <div style={{ marginTop: 10 }}>
-          <Funnel rows={rows} name={V} />
-        </div>
-      )}
       <div style={{ marginTop: 10 }}>
         <Calibration />
-      </div>
-      <div className="btn-row" style={{ marginTop: 10 }}>
-        <button className="btn btn-primary" autoFocus onClick={onDeal} disabled={busy}>
-          Next hand
-        </button>
-        <a className="btn btn-ghost" href={link}>
-          Replay in the solver
-        </a>
       </div>
     </div>
   )

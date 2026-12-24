@@ -294,11 +294,6 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
       note(/EV check [+−][\d.]+bb/.test(await view.locator('.combo-ev').first().innerText()), 'EV: hand detail shows each action’s EV on the flop')
       await view.getByRole('button', { name: 'Strategy', exact: true }).click()
     }
-    await page.goto(`${BASE}#/solver?pf=srp-sb-bb&f=AsKh7d`)
-    await page.reload()
-    await view.locator('.sgrid').waitFor({ timeout: 45000 })
-    await view.locator('.scell:not(.out)').first().hover()
-    note((await view.getByRole('button', { name: 'EV', exact: true }).count()) === 0 && (await view.locator('.combo-ev').count()) === 0, 'EV: a flop without EVs shows none')
   }
 }
 
@@ -360,61 +355,114 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
   note(finished && (await page.getByText(/Showdown|folds/).first().isVisible()), `postflop full hand: played to the end (${decisions} decisions)`)
 }
 
-// Postflop trainer, Work it out: one whole hand from preflop, estimating each number, deciding,
-// and continuing to the end; then the phone width, with no sideways scrolling.
-async function workItOut(pg, label, detail) {
+// Postflop trainer, Work it out: one whole hand from preflop on one screen, estimating or painting
+// each number, deciding, and continuing to the end; with feedback after each step, or at the end
+// (then the debrief); then the phone width, with no sideways scrolling and a page that does not grow.
+async function workItOut(pg, label, { detail, input, feedback }) {
+  const tag = `work it out (${label}, ${input}, feedback ${feedback})`
   await pg.goto(`${BASE}#/`)
   await pg.locator('.hero').waitFor()
   await pg.goto(`${BASE}#/practice`)
   const setup = pg.locator('.panel', { hasText: 'Set up a postflop drill' })
   await setup.getByRole('button', { name: 'Work it out' }).click()
   await setup.getByRole('button', { name: detail }).click()
+  await setup.getByRole('button', { name: input === 'paint' ? 'Paint the range' : 'Type a percentage' }).click()
+  await setup.getByRole('button', { name: feedback === 'step' ? 'After each step' : 'At the end of the hand' }).click()
   await setup.getByRole('button', { name: 'Start' }).click()
+  const end = feedback === 'end'
   let estimates = 0
+  let paints = 0
+  let compared = false
+  let locked = false
   let decisions = 0
   let evTable = false
   let breakdown = false
+  const heights = []
   let state = ''
-  for (let guard = 0; guard < 80; guard++) {
+  for (let guard = 0; guard < 90; guard++) {
     state = await Promise.race([
-      pg.locator('.walk .step.current input').waitFor({ timeout: 90000 }).then(() => 'input'),
-      pg.locator('.walk .step.current .btn-row .btn-sm:not(.btn-primary)').first().waitFor({ timeout: 90000 }).then(() => 'choice'),
+      pg.locator('.walk .pgrid:not(.compare)').first().waitFor({ timeout: 90000 }).then(() => 'paint'),
+      pg.locator('.walk .ws-step input.field').first().waitFor({ timeout: 90000 }).then(() => 'input'),
+      pg.locator('.walk .ws-card.current .btn-row .btn-sm:not(.btn-primary)').first().waitFor({ timeout: 90000 }).then(() => 'choice'),
       pg.getByRole('button', { name: 'Next →' }).waitFor({ timeout: 90000 }).then(() => 'next'),
-      pg.locator('.walk .act-btn:not([disabled])').first().waitFor({ timeout: 90000 }).then(() => 'decide'),
+      pg.locator('.walk .ws-step .act-btn:not([disabled])').first().waitFor({ timeout: 90000 }).then(() => 'decide'),
       pg.getByRole('button', { name: /Continue the hand|Finish the hand/ }).waitFor({ timeout: 90000 }).then(() => 'carry'),
       pg.getByRole('button', { name: 'Next hand' }).waitFor({ timeout: 90000 }).then(() => 'over'),
       pg.getByText('Something went wrong').waitFor({ timeout: 90000 }).then(() => 'error'),
     ]).catch(() => 'timeout')
-    if (state === 'input') {
-      await pg.locator('.walk .step.current input').fill('30')
+    if (state === 'paint') {
+      const cells = pg.locator('.walk .pgrid:not(.compare) .pcell:not(.out)')
+      await cells.first().click()
+      if ((await cells.count()) > 2) await cells.nth(2).click()
+      await pg.locator('.walk .painter').getByRole('button', { name: /^(Check|Lock it in)$/ }).click()
+      await pg.waitForTimeout(150)
+      paints++
+      estimates++
+      compared ||= (await pg.locator('.walk .pgrid.compare').count()) > 0
+      locked ||= (await pg.locator('.walk .locked').count()) > 0
+    } else if (state === 'input') {
+      await pg.locator('.walk .ws-step input.field').first().fill('30')
       await pg.keyboard.press('Enter')
-      await pg.locator('.walk .step-result').last().waitFor()
+      await pg.waitForTimeout(100)
       estimates++
     } else if (state === 'choice') {
-      await pg.locator('.walk .step.current .btn-row .btn-sm:not(.btn-primary)').first().click()
+      await pg.locator('.walk .ws-card.current .btn-row .btn-sm:not(.btn-primary)').first().click()
       estimates++
-    } else if (state === 'next') await pg.getByRole('button', { name: 'Next →' }).click()
-    else if (state === 'decide') {
-      const btns = pg.locator('.walk .act-btn:not([disabled])')
+    } else if (state === 'next') {
+      locked ||= (await pg.locator('.walk .locked').count()) > 0
+      await pg.getByRole('button', { name: 'Next →' }).click()
+    } else if (state === 'decide') {
+      heights.push(await pg.evaluate(() => document.documentElement.scrollHeight))
+      const btns = pg.locator('.walk .ws-step .act-btn:not([disabled])')
       const texts = await btns.allTextContents()
       await btns.nth(Math.max(0, texts.findIndex((t) => !/Fold/.test(t)))).click()
       decisions++
+      await pg.waitForTimeout(150)
+      if (end) evTable ||= await pg.getByRole('columnheader', { name: 'Solver’s EV' }).first().isVisible().catch(() => false)
     } else if (state === 'carry') {
       evTable ||= await pg.getByRole('columnheader', { name: 'Solver’s EV' }).last().isVisible()
       breakdown ||= (await pg.locator('.walk .wf-total').count()) > 0
       await pg.getByRole('button', { name: /Continue the hand|Finish the hand/ }).click()
     } else break
   }
-  if (state !== 'over') return note(false, `work it out (${label}): ${state}`)
-  note(estimates >= 3 && decisions >= 1, `work it out (${label}): a whole hand played, ${estimates} estimates and ${decisions} decisions`)
-  note(evTable && breakdown, `work it out (${label}): decisions show every action’s EV and an EV breakdown`)
-  note((await pg.locator('.walk .funnel-row').count()) >= 2, `work it out (${label}): the summary shows how their range narrowed`)
-  note(await pg.getByText('Your calibration').isVisible(), `work it out (${label}): the summary shows your calibration`)
+  if (state !== 'over') {
+    await pg.screenshot({ path: `${OUT}/work-it-out-${label}-${input}-${feedback}-stuck.png`, fullPage: true })
+    const step = await pg.locator('.walk .ws-step').innerText().catch(() => '(no step)')
+    return note(false, `${tag}: ${state} after ${decisions} decisions; the step shows: ${step.slice(0, 200).replace(/\s+/g, ' ')}`)
+  }
+  note(estimates >= 3 && decisions >= 1, `${tag}: a whole hand played, ${estimates} estimates (${paints} painted) and ${decisions} decisions`)
+  if (input === 'paint') note(paints >= 1, `${tag}: range questions are painted on the grid`)
+  if (end) {
+    note(!evTable && locked, `${tag}: no EVs or true values during the hand, answers are locked in`)
+    note(await pg.locator('.walk .debrief').getByText('Where it went').isVisible(), `${tag}: the debrief shows where it went`)
+    note((await pg.locator('.walk .lg-true', { hasText: 'locked' }).count()) === 0, `${tag}: the ledger shows the true values at the end`)
+    const d = pg.locator('.walk .lg-line.decision').first()
+    if (await d.count()) {
+      if (!(await d.isVisible())) await pg.locator('.walk .ws-sec-head', { hasText: 'Your numbers' }).click()
+      await d.click()
+      note(await pg.getByRole('columnheader', { name: 'Solver’s EV' }).first().isVisible(), `${tag}: a decision opened from the ledger shows every action’s EV`)
+      await pg.getByRole('button', { name: /Back to the hand/ }).click()
+    }
+  } else {
+    note(evTable && breakdown, `${tag}: decisions show every action’s EV and an EV breakdown`)
+    if (input === 'paint') note(compared, `${tag}: a painting is compared with the solver on the grid`)
+    const line = pg.locator('.walk .lg-line:not(.note)').first()
+    if (!(await line.isVisible())) await pg.locator('.walk .ws-sec-head', { hasText: 'Your numbers' }).click()
+    await line.click()
+    note(await pg.getByRole('button', { name: /Back to the hand/ }).isVisible(), `${tag}: a past step opens from the ledger`)
+    await pg.getByRole('button', { name: /Back to the hand/ }).click()
+  }
+  note(await pg.getByText('Your calibration').isVisible(), `${tag}: the summary shows your calibration`)
+  if (heights.length >= 2) {
+    const grow = heights[heights.length - 1] - heights[0]
+    note(grow <= 200, `${tag}: the page does not grow from decision to decision (${heights[0]} → ${heights[heights.length - 1]}px)`)
+  }
   const overflow = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  note(overflow <= 1, `work it out (${label}): no sideways scroll (overflow ${overflow}px)`)
-  await pg.screenshot({ path: `${OUT}/work-it-out-${label}.png`, fullPage: true })
+  note(overflow <= 1, `${tag}: no sideways scroll (overflow ${overflow}px)`)
+  await pg.screenshot({ path: `${OUT}/work-it-out-${label}-${input}-${feedback}.png`, fullPage: true })
 }
-await workItOut(page, 'desktop', 'Every step')
+await workItOut(page, 'desktop', { detail: 'Every step', input: 'paint', feedback: 'step' })
+await workItOut(page, 'desktop', { detail: 'Every step', input: 'type', feedback: 'step' })
 
 // Spot builder: a narrow BTN range on a turn, solved in the browser, then a river.
 {
@@ -472,7 +520,7 @@ for (const id of ['m0', 'm2', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 
   await p2.screenshot({ path: `${OUT}/${id}-phone.png`, fullPage: true })
 }
 
-await workItOut(p2, 'phone', 'Key steps')
+await workItOut(p2, 'phone', { detail: 'Key steps', input: 'paint', feedback: 'end' })
 
 await browser.close()
 stop()

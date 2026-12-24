@@ -66,6 +66,41 @@ export interface Question {
   line?: { at: number; what: string; noun: string; complement?: boolean }
   /** Preflop range questions: remembered once answered close, so Key steps stops asking them. */
   learnKey?: string
+  /** Range questions (how often they take an action, fold equity): what painting the range on the grid needs. */
+  range?: RangeAsk
+}
+
+/** A range as hand classes: combos per class, and (postflop) combos per class by hand type. */
+export interface ClassView {
+  /** 169 values: weighted combos of each hand class in the range (your cards and the board removed). */
+  combos: number[]
+  /** Postflop: per hand class, combos by hand type (HAND_TYPES order). */
+  byType?: number[][]
+}
+
+/** A range question asked as "mark the hands that …" on the 13×13 grid. */
+export interface RangeAsk {
+  /** "BB raises to 6bb. Mark the hands in BB’s range that raise here." */
+  prompt: string
+  /** What the marked hands do, for the readout and feedback: "raise to 6bb", "open", "continue". */
+  target: string
+  /** Their range before the action: the hands that can be marked. */
+  view: ClassView
+  /** 169 values: the solver's share of each class's combos taking the action (continuing, for fold equity). */
+  truth: number[]
+  /** Fold equity: you mark the hands that continue, and the answer is 1 − the marked share. */
+  invert?: boolean
+}
+
+/** The opponent action an item is about, for following a believed range: preflop by class, postflop by hand. */
+export type VAct = { kind: 'pre'; frac: number[] } | { kind: 'post'; st: PfState; a: number }
+
+/** A worked line at a decision that replaces a question (Key steps): the value, and whether it is solver information. */
+export interface SheetNote {
+  kind: QKind
+  value: number
+  /** True when the value comes from the solution (hidden until the end in end-of-hand feedback). */
+  secret: boolean
 }
 
 /** One row of the opponent's range funnel: their range after one of their actions. */
@@ -82,10 +117,15 @@ export interface FunnelRow {
   grid: number[]
 }
 
+/**
+ * Items of the walk. `plain`: the note without solver numbers (end-of-hand feedback). `act`: the
+ * opponent action the item is about. `sheet`: part of the worksheet of the decision that follows.
+ * `pfStep`: preflop, the index of the last step of the preflop line the item covers.
+ */
 export type Item =
   | { kind: 'street'; street: WStreet; cards: number[]; st?: PfState }
-  | { kind: 'note'; street: WStreet; text: string; row?: FunnelRow; st?: PfState }
-  | { kind: 'ask'; q: Question; row?: FunnelRow; st?: PfState }
+  | { kind: 'note'; street: WStreet; text: string; plain?: string; row?: FunnelRow; st?: PfState; act?: VAct; sheet?: SheetNote; pfStep?: number }
+  | { kind: 'ask'; q: Question; row?: FunnelRow; st?: PfState; act?: VAct; sheet?: true; pfStep?: number }
   | { kind: 'decide'; street: WStreet; st: PfState; spot: DecisionSpot }
 
 export type Detail = 'key' | 'every'
@@ -93,6 +133,8 @@ export type Detail = 'key' | 'every'
 export interface Policy {
   /** Key steps (about 6–9 questions a hand) or every step. */
   detail: Detail
+  /** Range questions are painted on the grid (Key steps then asks the painting in place of the "what share is …" question). */
+  paint?: boolean
   /** Price questions answered close in a row; at PRICE_FADE, Key steps shows the working instead. */
   priceStreak: number
   /** Preflop range questions already answered close (Question.learnKey). */
@@ -276,6 +318,73 @@ function preRow(range: readonly number[], avail: number[], label: string, share?
   return { street: 'preflop', label, share, combos, grid }
 }
 
+const classCache = new WeakMap<PfFile, [Uint8Array, Uint8Array]>()
+/** Hand class of each of player p's hands. */
+function classesOf(f: PfFile, p: 0 | 1): Uint8Array {
+  let c = classCache.get(f)
+  if (!c) {
+    const make = (q: 0 | 1) => {
+      const n = handCount(f, q)
+      const out = new Uint8Array(n)
+      for (let j = 0; j < n; j++) {
+        const [a, b] = handCards(f, q, j)
+        out[j] = classOf(a, b)
+      }
+      return out
+    }
+    c = [make(0), make(1)]
+    classCache.set(f, c)
+  }
+  return c[p]
+}
+
+/** A preflop range (169 class weights) as combos per class, your cards removed. */
+export function preClassView(range: readonly number[], avail: readonly number[]): ClassView {
+  return { combos: range.map((w, c) => w * avail[c]) }
+}
+
+/** The opponent's weights on their hands (postflop) as combos per class and by hand type on this board. */
+export function classView(h: WalkHand, board: readonly number[], w: ArrayLike<number>): ClassView {
+  const v = (1 - h.hero) as 0 | 1
+  const cls = classesOf(h.f, v)
+  const t = typesOn(h.f, v, board)
+  const combos = new Array(169).fill(0)
+  const byType = Array.from({ length: 169 }, () => [0, 0, 0, 0, 0])
+  for (let j = 0; j < w.length; j++) {
+    if (w[j] <= 0) continue
+    combos[cls[j]] += w[j]
+    if (t[j] !== 255) byType[cls[j]][t[j]] += w[j]
+  }
+  return { combos, byType }
+}
+
+/**
+ * Per hand class, the share of the class's combos taking an action: `p(j)` averaged over the class's
+ * combos with the opponent's weights `w`. A class with no weight (outside the range) gets the plain
+ * average over its combos your cards and the board leave, so a believed range that holds it can be graded.
+ */
+function classTruth(h: WalkHand, board: readonly number[], w: ArrayLike<number>, p: (j: number) => number): number[] {
+  const v = (1 - h.hero) as 0 | 1
+  const cls = classesOf(h.f, v)
+  const [a, b] = handCards(h.f, h.hero, h.hands[h.hero])
+  const num = new Array(169).fill(0)
+  const den = new Array(169).fill(0)
+  const un = new Array(169).fill(0)
+  const uc = new Array(169).fill(0)
+  for (let j = 0; j < cls.length; j++) {
+    const [c1, c2] = handCards(h.f, v, j)
+    if (c1 === a || c1 === b || c2 === a || c2 === b || board.includes(c1) || board.includes(c2)) continue
+    const x = p(j)
+    un[cls[j]] += x
+    uc[cls[j]]++
+    if (w[j] > 0) {
+      num[cls[j]] += w[j] * x
+      den[cls[j]] += w[j]
+    }
+  }
+  return num.map((x, c) => (den[c] > 1e-12 ? x / den[c] : uc[c] ? un[c] / uc[c] : 0))
+}
+
 // ---------- Preflop ----------
 
 export interface PreflopInput {
@@ -347,10 +456,12 @@ export function preflopItems(h: WalkHand, p: PreflopInput, policy: Policy, memo:
     street: 'preflop',
     text: `You are dealt ${hand} in the ${heroName}. Your opponent in this hand is the ${vil}.`,
     row: preRow(new Array(169).fill(1), avail, 'Any two cards'),
+    pfStep: -1,
   })
   let folds: string[] = []
+  let lastFold = -1
   const flush = () => {
-    if (folds.length) items.push({ kind: 'note', street: 'preflop', text: `${listText(folds)} fold${folds.length === 1 ? 's' : ''}.` })
+    if (folds.length) items.push({ kind: 'note', street: 'preflop', text: `${listText(folds)} fold${folds.length === 1 ? 's' : ''}.`, pfStep: lastFold })
     folds = []
   }
   let raises = 0
@@ -362,10 +473,12 @@ export function preflopItems(h: WalkHand, p: PreflopInput, policy: Policy, memo:
     const ai = node.actions.findIndex((x) => x.id === a.id)
     const raising = a.kind === 'raise' || a.kind === 'allin'
     if (actor !== heroName && actor !== vil) {
-      if (a.kind === 'fold') folds.push(actor)
-      else {
+      if (a.kind === 'fold') {
+        folds.push(actor)
+        lastFold = i
+      } else {
         flush()
-        items.push({ kind: 'note', street: 'preflop', text: `${actor} ${a.kind === 'call' ? 'calls' : 'raises'}.` })
+        items.push({ kind: 'note', street: 'preflop', text: `${actor} ${a.kind === 'call' ? 'calls' : 'raises'}.`, pfStep: i })
       }
       if (raising) {
         raises++
@@ -390,9 +503,29 @@ export function preflopItems(h: WalkHand, p: PreflopInput, policy: Policy, memo:
       const text = anyTwo
         ? `${vil} ${words.third}. What share of all hands does ${vil} ${words.base} here?`
         : `${vil} ${words.third}. Of the hands ${vil} ${vPast}, what share ${words.base3} here?`
+      const frac = node.strategy.map((r) => r[ai])
+      const act: VAct = { kind: 'pre', frac }
       if (policy.detail === 'key' && policy.learned.has(learnKey))
-        items.push({ kind: 'note', street: 'preflop', text: `${vil} ${words.third}: ${pct(share)} of ${scope} do this here (you have estimated this one well before).`, row })
-      else items.push({ kind: 'ask', q: { kind: 'pfShare', street: 'preflop', text, answer: share, unit: '%', tolerance: 0.1, working, learnKey }, row })
+        items.push({
+          kind: 'note',
+          street: 'preflop',
+          text: `${vil} ${words.third}: ${pct(share)} of ${scope} do this here (you have estimated this one well before).`,
+          plain: `${vil} ${words.third}.`,
+          row,
+          act,
+          pfStep: i,
+        })
+      else {
+        const range: RangeAsk = {
+          prompt: anyTwo
+            ? `${vil} ${words.third}. Mark the hands ${vil} ${words.base3} with here.`
+            : `${vil} ${words.third}. Of the hands ${vil} ${vPast}, mark the ones that ${words.base} here.`,
+          target: words.base,
+          view: preClassView(before, avail),
+          truth: frac,
+        }
+        items.push({ kind: 'ask', q: { kind: 'pfShare', street: 'preflop', text, answer: share, unit: '%', tolerance: 0.1, working, learnKey, range }, row, act, pfStep: i })
+      }
       vPast = words.past
       if (i === lastV) {
         const eq = equityVsRange(cls, after, p.eq)
@@ -413,6 +546,7 @@ export function preflopItems(h: WalkHand, p: PreflopInput, policy: Policy, memo:
             ],
             line: need !== null ? { at: need, what: `the ${pct(need)} you need to call`, noun: 'equity' } : undefined,
           },
+          pfStep: i,
         })
         memo.eqKey = 'preflop'
       }
@@ -442,7 +576,7 @@ export function preflopItems(h: WalkHand, p: PreflopInput, policy: Policy, memo:
           .map(({ x, j }) => `${pfActionLabel(x, node).toLowerCase()} ${evText(aev[j])}`)
         if (evs.length) parts.push(`Compared with folding (0): ${listText(evs)}.`)
       }
-      items.push({ kind: 'note', street: 'preflop', text: parts.join(' ') })
+      items.push({ kind: 'note', street: 'preflop', text: parts.join(' '), plain: `You ${words.you}.`, pfStep: i })
     }
     if (raising) {
       raises++
@@ -509,6 +643,7 @@ export function villainActionItems(h: WalkHand, st: PfState, a: number, policy: 
   const narr = `${V} ${third(label)}`
   const after = advance(h.f, st, { action: a })!
   const row = postRow(h, st.board, wa, street, `${cap(third(label))} on the ${street}`, share)
+  const act: VAct = { kind: 'post', st, a }
 
   if (share >= 0.9) {
     return [
@@ -516,15 +651,17 @@ export function villainActionItems(h: WalkHand, st: PfState, a: number, policy: 
         kind: 'note',
         street,
         text: `${narr}, as with ${share >= 0.995 ? 'every' : 'nearly every'} hand here (${pct(share)}): their range has ${share >= 0.995 ? 'not changed' : 'hardly changed'}.`,
+        plain: `${narr}.`,
         row,
         st: after,
+        act,
       },
     ]
   }
   memo.infoActs++
   // Key steps: one range question a street, none once the budget is spent, and none about an action that ends the hand.
   if (policy.detail === 'key' && (memo.ranged.includes(street) || tight(policy, memo) || after.node.tag === 3)) {
-    return [{ kind: 'note', street, text: `${narr}. ${pct(share)} of their range does this here.`, row, st: after }]
+    return [{ kind: 'note', street, text: `${narr}. ${pct(share)} of their range does this here.`, plain: `${narr}.`, row, st: after, act }]
   }
   memo.ranged.push(street)
   memo.asked++
@@ -537,9 +674,12 @@ export function villainActionItems(h: WalkHand, st: PfState, a: number, policy: 
       for (let j = 0; j < n; j++) if (w[j] > 0) s += w[j] * prob(node, n, x.i, j)
       return `${x.label} ${pct(tot > 0 ? s / tot : 0)}`
     })
-  const kind = memo.rotate++ % 2 === 0 || row.combos < 3 ? 'share' : 'bucket'
+  // Key steps with painting asks the painting every time (its feedback shows what the hands are).
+  const rot = memo.rotate++
+  const kind = (policy.detail === 'key' && policy.paint) || rot % 2 === 0 || row.combos < 3 ? 'share' : 'bucket'
   if (kind === 'share') {
     const verb = node.actions[a].kind === 'bet' ? 'bets this size' : third(label).replace(/ \(.*\)$/, '')
+    const plural = pluralVerb(node.actions[a], label)
     return [
       {
         kind: 'ask',
@@ -551,13 +691,20 @@ export function villainActionItems(h: WalkHand, st: PfState, a: number, policy: 
           unit: '%',
           tolerance: 0.1,
           working: [
-            `${V}’s range here is ${fmtN(tot)} combos (your cards and the board removed). ${fmtN(row.combos)} of them ${pluralVerb(node.actions[a], label)}: ${pct(share)}.`,
+            `${V}’s range here is ${fmtN(tot)} combos (your cards and the board removed). ${fmtN(row.combos)} of them ${plural}: ${pct(share)}.`,
             others.length ? `The rest: ${listText(others)}.` : '',
-            `What they ${pluralVerb(node.actions[a], label)} with: ${typeMix(row.types!)}. Their whole range before this: ${typeMix(before)}.`,
+            `What they ${plural} with: ${typeMix(row.types!)}. Their whole range before this: ${typeMix(before)}.`,
           ].filter(Boolean),
+          range: {
+            prompt: `${narr}. Mark the hands in ${V}’s range that ${plural} here.`,
+            target: plural,
+            view: classView(h, st.board, w),
+            truth: classTruth(h, st.board, w, (j) => prob(node, n, a, j)),
+          },
         },
         row,
         st: after,
+        act,
       },
     ]
   }
@@ -586,6 +733,7 @@ export function villainActionItems(h: WalkHand, st: PfState, a: number, policy: 
       },
       row,
       st: after,
+      act,
     },
   ]
 }
@@ -676,8 +824,12 @@ export function replyShares(h: WalkHand, d: DecisionSpot, action: number): { aft
   return { after, fold, call, raise, by }
 }
 
-/** The river's "share that beats you", from the opponent's weights. */
-export function beatsShare(h: WalkHand, d: DecisionSpot): { beats: number; ties: number; total: number; byType: Record<HandType, { beats: number; other: number }> } {
+/** The river's "share that beats you", from the opponent's weights (`weights`: another picture of their range). */
+export function beatsShare(
+  h: WalkHand,
+  d: DecisionSpot,
+  weights: ArrayLike<number> = d.vw,
+): { beats: number; ties: number; total: number; byType: Record<HandType, { beats: number; other: number }> } {
   const v = (1 - h.hero) as 0 | 1
   const mine = evaluate([...d.st.board, ...handCards(h.f, h.hero, h.hands[h.hero])])
   const types = typesOn(h.f, v, d.st.board)
@@ -685,8 +837,8 @@ export function beatsShare(h: WalkHand, d: DecisionSpot): { beats: number; ties:
   let beats = 0
   let ties = 0
   let total = 0
-  for (let j = 0; j < d.vw.length; j++) {
-    const w = d.vw[j]
+  for (let j = 0; j < weights.length; j++) {
+    const w = weights[j]
     if (w <= 0) continue
     const s = evaluate([...d.st.board, ...handCards(h.f, v, j)])
     total += w
@@ -747,10 +899,11 @@ export function heroDecisionItems(h: WalkHand, d: DecisionSpot, policy: Policy, 
     const pot = bbText(d.potNow / CB)
     const work = `Needed equity = call ÷ (pot after you call) = ${call} ÷ (${pot} + ${call}) = ${pct(d.need)}.`
     if (policy.detail === 'key' && (policy.priceStreak >= PRICE_FADE || short))
-      items.push({ kind: 'note', street, text: `The price: you call ${call} to win ${pot}. ${work}` })
+      items.push({ kind: 'note', street, text: `The price: you call ${call} to win ${pot}. ${work}`, sheet: { kind: 'price', value: d.need, secret: false } })
     else
       items.push({
         kind: 'ask',
+        sheet: true,
         q: {
           kind: 'price',
           street,
@@ -769,6 +922,7 @@ export function heroDecisionItems(h: WalkHand, d: DecisionSpot, policy: Policy, 
     const behind = r.total > 0 ? (r.beats + r.ties / 2) / r.total : 0
     items.push({
       kind: 'ask',
+      sheet: true,
       q: {
         kind: 'beats',
         street,
@@ -797,10 +951,17 @@ export function heroDecisionItems(h: WalkHand, d: DecisionSpot, policy: Policy, 
       'Equity is the share of the pot you win on average if all the cards are dealt with no more betting. Betting on later streets changes how much of it you actually get.',
     ]
     if (policy.detail === 'key' && memo.eqKey === key)
-      items.push({ kind: 'note', street, text: `Your equity is still ${pct(d.equity)}: neither their range nor the board has changed since you last worked it out.` })
+      items.push({
+        kind: 'note',
+        street,
+        text: `Your equity is still ${pct(d.equity)}: neither their range nor the board has changed since you last worked it out.`,
+        plain: 'Neither their range nor the board has changed since you last worked out your equity.',
+        sheet: { kind: 'equity', value: d.equity, secret: true },
+      })
     else
       items.push({
         kind: 'ask',
+        sheet: true,
         q: {
           kind: 'equity',
           street,
@@ -828,10 +989,16 @@ export function heroDecisionItems(h: WalkHand, d: DecisionSpot, policy: Policy, 
           kind: 'note',
           street,
           text: `If you ${youDo(label)}, ${V} folds ${pct(rep.fold)} of the time; a bet that never wins when called needs ${pct(be)} (bet ÷ (pot + bet)).`,
+          plain: `If you ${youDo(label)}, a bet that never wins when called needs ${pct(be)} folds (bet ÷ (pot + bet)).`,
+          sheet: { kind: 'foldEq', value: rep.fold, secret: true },
         })
-      else
-      items.push({
+      else {
+        const reply = rep.after.node as PfDecision
+        const vn = handCount(h.f, reply.player)
+        const folds = reply.actions.map((x, r) => (x.kind === 'fold' ? r : -1)).filter((r) => r >= 0)
+        items.push({
         kind: 'ask',
+        sheet: true,
         q: {
           kind: 'foldEq',
           street,
@@ -847,8 +1014,16 @@ export function heroDecisionItems(h: WalkHand, d: DecisionSpot, policy: Policy, 
               : 'They fold less than that, so the bet has to win often enough when called, or later.',
           ],
           line: { at: be, what: `the ${pct(be)} a bet needs to break even on folds alone`, noun: 'fold rate' },
+          range: {
+            prompt: `If you ${youDo(label)}, mark the hands in ${V}’s range that continue (call or raise).`,
+            target: 'continue',
+            view: classView(h, d.st.board, d.vw),
+            truth: classTruth(h, d.st.board, d.vw, (j) => 1 - folds.reduce((s2, r) => s2 + prob(reply, vn, r, j), 0)),
+            invert: true,
+          },
         },
       })
+      }
     }
   }
   items.push({ kind: 'decide', street, st: d.st, spot: d })
@@ -1019,11 +1194,15 @@ export function breakdown(h: WalkHand, d: DecisionSpot, action: number): Breakdo
       evR /= CB
       const v = p * (evR - B)
       const size = ra.kind === 'allin' ? 'go all-in' : `raise to ${bbText(ra.amount / CB)}`
-      parts.push({
-        kind: 'raise',
-        label: `They ${size} ${pct(p)} of the time → you play on from there (worth ${evText(evR)} at that point), minus your ${bbText(B)} bet`,
-        value: v,
-      })
+      // How often your hand folds to the raise in the solution.
+      const foldP = child.actions.reduce((s, x, k) => s + (x.kind === 'fold' ? prob(child, n, k, hh) : 0), 0)
+      const then =
+        foldP >= 0.995
+          ? `you fold to the raise and lose your ${bbText(B)} bet`
+          : foldP >= 0.05
+            ? `you fold ${pct(foldP)} of the time and play on otherwise (worth ${evText(evR)} at that point, folds counted as 0), minus your ${bbText(B)} bet`
+            : `you play on from there (worth ${evText(evR)} at that point), minus your ${bbText(B)} bet`
+      parts.push({ kind: 'raise', label: `They ${size} ${pct(p)} of the time → ${then}`, value: v })
       known += v
     })
     const ci = reply.actions.findIndex((x) => x.kind === 'call')
@@ -1179,4 +1358,394 @@ export function lineWords(q: Question, given: number): { ok: boolean; text: stri
   const estText = q.line.complement ? `your estimate (about ${pct(est)} ${noun})` : 'your estimate'
   if (sideT === sideE) return { ok: true, text: `Right side of the line: ${estText} and the true ${noun} (${pct(truth)}) are both ${where(sideT)} ${q.line.what}.` }
   return { ok: false, text: `Wrong side of the line: ${estText} is ${where(sideE)} ${q.line.what}, but the true ${noun} (${pct(truth)}) is ${where(sideT)} it.` }
+}
+
+// ---------- Painting a range ----------
+
+/** "Some" on the paint brush counts as half the class. */
+export const SOME = 0.5
+
+/** Share of the range's combos marked: marks are 0, SOME or 1 per hand class. */
+export function markedShare(view: ClassView, marks: readonly number[]): number {
+  let tot = 0
+  let m = 0
+  for (let c = 0; c < 169; c++) {
+    tot += view.combos[c]
+    m += view.combos[c] * (marks[c] ?? 0)
+  }
+  return tot > 0 ? m / tot : 0
+}
+
+/** The number a painting answers: the marked share, or 1 − it for fold equity (you mark the hands that continue). */
+export function paintValue(r: RangeAsk, marks: readonly number[], view: ClassView = r.view): number {
+  const s = markedShare(view, marks)
+  return r.invert ? 1 - s : s
+}
+
+/** Combos marked, by hand type (postflop). */
+export function markedTypes(view: ClassView, marks: readonly number[]): Record<HandType, number> {
+  const out = emptyTypes()
+  if (!view.byType) return out
+  for (let c = 0; c < 169; c++) {
+    const m = marks[c] ?? 0
+    if (m > 0) HAND_TYPES.forEach((t, k) => (out[t] += m * view.byType![c][k]))
+  }
+  return out
+}
+
+/** 1 − Σ combos × |your mark − the solver's share| ÷ Σ combos: 1 is a perfect painting. */
+export function paintAccuracy(view: ClassView, marks: readonly number[], truth: readonly number[]): number {
+  let tot = 0
+  let err = 0
+  for (let c = 0; c < 169; c++) {
+    const w = view.combos[c]
+    if (w <= 0) continue
+    tot += w
+    err += w * Math.abs((marks[c] ?? 0) - truth[c])
+  }
+  return tot > 0 ? 1 - err / tot : 1
+}
+
+/** Below this share of a class taking the action, marking it is "too wide"; at or above MISS_AT, leaving it out is "missed". */
+export const WIDE_AT = 0.25
+export const MISS_AT = 0.75
+
+/** The classes you marked that the solver rarely takes the action with, and the ones you left out that it nearly always does; heaviest first. */
+export function paintMisses(
+  view: ClassView,
+  marks: readonly number[],
+  truth: readonly number[],
+  limit = 8,
+): { tooWide: number[]; missed: number[]; tooWideCount: number; missedCount: number } {
+  const inRange = (c: number) => view.combos[c] > 1e-6
+  const by = (xs: number[]) => xs.sort((a, b) => view.combos[b] - view.combos[a] || a - b)
+  const all = Array.from({ length: 169 }, (_, c) => c).filter(inRange)
+  const wide = by(all.filter((c) => (marks[c] ?? 0) > 0 && truth[c] <= WIDE_AT))
+  const missed = by(all.filter((c) => (marks[c] ?? 0) === 0 && truth[c] >= MISS_AT))
+  return { tooWide: wide.slice(0, limit), missed: missed.slice(0, limit), tooWideCount: wide.length, missedCount: missed.length }
+}
+
+/** The hand type most of a class's combos (by weight) fall in, or null when none are in the range. */
+export function majorityType(byType: readonly number[] | undefined): HandType | null {
+  if (!byType) return null
+  let k = -1
+  let best = 0
+  byType.forEach((x, i) => {
+    if (x > best + 1e-12) {
+      best = x
+      k = i
+    }
+  })
+  return k >= 0 ? HAND_TYPES[k] : null
+}
+
+/** In-range classes grouped by their majority hand type, with the combos in each group. */
+export function typeGroups(view: ClassView): Record<HandType, { classes: number[]; combos: number }> {
+  const out = Object.fromEntries(HAND_TYPES.map((t) => [t, { classes: [] as number[], combos: 0 }])) as Record<HandType, { classes: number[]; combos: number }>
+  for (let c = 0; c < 169; c++) {
+    if (view.combos[c] <= 1e-6) continue
+    const t = majorityType(view.byType?.[c])
+    if (!t) continue
+    out[t].classes.push(c)
+    out[t].combos += view.combos[c]
+  }
+  return out
+}
+
+let orderCache: { eq: Float32Array; order: number[] } | null = null
+/** Hand classes from strongest to weakest preflop: by equity against a random hand (the preflop equity table). */
+export function strengthOrder(eq: Float32Array): number[] {
+  if (orderCache?.eq === eq) return orderCache.order
+  const ones = new Array(169).fill(1)
+  const e = HAND_CLASSES.map((_, c) => equityVsRange(c, ones, eq))
+  const order = HAND_CLASSES.map((_, c) => c).sort((a, b) => e[b] - e[a] || a - b)
+  orderCache = { eq, order }
+  return order
+}
+
+/** Marks the strongest classes of the range (in `order`) until `share` of its combos is covered. */
+export function topMarks(view: ClassView, order: readonly number[], share: number): number[] {
+  const marks = new Array(169).fill(0)
+  const tot = view.combos.reduce((s, x) => s + x, 0)
+  let got = 0
+  for (const c of order) {
+    if (view.combos[c] <= 1e-6) continue
+    if (got >= share * tot - 1e-9) break
+    marks[c] = 1
+    got += view.combos[c]
+  }
+  return marks
+}
+
+// ---------- The range as you have it (feedback at the end of the hand) ----------
+
+/** A believed opponent range: by class preflop (169 weights), by hand after the flop. */
+export type Belief = { kind: 'pre'; w: number[] } | { kind: 'post'; w: Float64Array; board: number[] }
+
+export interface BeliefTrail {
+  /** The believed range before each item (same index as the items), up to `upto`. */
+  before: Belief[]
+  /** After the last item looked at. */
+  last: Belief
+  /** Combos your preflop picture gave them that they never hold here (outside the flop solution's range for them). */
+  phantom: number
+  /** Paintings that would have left them no hands (ignored: the range before them was kept), by item index. */
+  emptied: number[]
+  /** The believed range after each opponent action (and at the start), like the true funnel's rows. */
+  rows: (FunnelRow & { index: number })[]
+}
+
+/**
+ * Follows the opponent's range as you have painted it. Preflop, each class weight is multiplied by
+ * your mark where you painted their action and by the solution's frequency where you did not; at the
+ * flop it becomes per-hand weights (the true preflop weights, rescaled by your marks), restricted to
+ * the hands the flop solution has for them. After the flop, each action you painted multiplies each
+ * hand by your mark for its class, and each one you did not paint by the solved strategy for that hand.
+ * Hands that use the board or your cards are removed as cards come. Fold-equity paintings change nothing.
+ * With no paintings at all this is exactly the true range (villainWeights).
+ */
+export function beliefTrail(h: WalkHand, items: readonly Item[], marks: Readonly<Record<number, readonly number[] | undefined>>, upto = items.length): BeliefTrail {
+  const v = (1 - h.hero) as 0 | 1
+  const heroCards = handCards(h.f, h.hero, h.hands[h.hero])
+  const avail = availability(heroCards)
+  const cls = classesOf(h.f, v)
+  const n = handCount(h.f, v)
+  let pre = new Array(169).fill(1)
+  const truePre = new Array(169).fill(1)
+  let cur: Belief = { kind: 'pre', w: pre }
+  const before: Belief[] = []
+  const emptied: number[] = []
+  const rows: BeliefTrail['rows'] = []
+  let phantom = 0
+  const rowOf = (b: Belief, label: string, street: WStreet, index: number) => {
+    const r = b.kind === 'pre' ? preRow(b.w, avail, label) : postRow(h, b.board, b.w, street, label)
+    rows.push({ ...r, index })
+  }
+  const blocked = (j: number, cards: readonly number[]) => {
+    const [c1, c2] = handCards(h.f, v, j)
+    return cards.includes(c1) || cards.includes(c2)
+  }
+  for (let i = 0; i < Math.min(upto, items.length); i++) {
+    before.push(cur)
+    const it = items[i]
+    if (it.kind === 'street' && it.street !== 'preflop') {
+      if (cur.kind === 'pre') {
+        // To the flop: the true preflop weights, rescaled class by class by your picture of them.
+        const board = [...it.cards]
+        const w = new Float64Array(n)
+        for (let j = 0; j < n; j++) {
+          const c = cls[j]
+          if (h.weights[v][c] <= 0 || truePre[c] <= 0 || blocked(j, [...heroCards, ...board])) continue
+          w[j] = h.weights[v][c] * (pre[c] / truePre[c])
+        }
+        // Classes you gave them that the true range does not have (beyond what the solution itself gives them).
+        for (let c = 0; c < 169; c++) {
+          if (truePre[c] <= 0) phantom += pre[c] * avail[c]
+          else if (h.weights[v][c] <= 0) phantom += Math.max(0, pre[c] - truePre[c]) * avail[c]
+        }
+        cur = { kind: 'post', w, board }
+      } else {
+        const board: number[] = [...cur.board, ...it.cards]
+        const w: Float64Array = cur.w.slice()
+        for (let j = 0; j < n; j++) if (w[j] > 0 && blocked(j, it.cards)) w[j] = 0
+        cur = { kind: 'post', w, board }
+      }
+      continue
+    }
+    if (it.kind !== 'note' && it.kind !== 'ask') continue
+    const m = it.kind === 'ask' ? marks[i] : undefined
+    if (it.act?.kind === 'pre') {
+      const frac = it.act.frac
+      for (let c = 0; c < 169; c++) truePre[c] *= frac[c]
+      const next = pre.map((x, c) => x * (m ? m[c] : frac[c]))
+      if (next.some((x, c) => x * avail[c] > 1e-9)) pre = next
+      else emptied.push(i)
+      cur = { kind: 'pre', w: pre }
+    } else if (it.act?.kind === 'post' && cur.kind === 'post') {
+      const node = it.act.st.node as PfDecision
+      const a = it.act.a
+      const w = new Float64Array(n)
+      let tot = 0
+      for (let j = 0; j < n; j++) {
+        if (cur.w[j] <= 0) continue
+        w[j] = cur.w[j] * (m ? m[cls[j]] : prob(node, n, a, j))
+        tot += w[j]
+      }
+      if (tot > 1e-9) cur = { kind: 'post', w, board: cur.board }
+      else emptied.push(i)
+    }
+    if (it.row) rowOf(cur, it.row.label, it.kind === 'ask' ? it.q.street : it.street, i)
+  }
+  return { before, last: cur, phantom, emptied, rows }
+}
+
+/** The believed range as a ClassView (what a painting in end-of-hand feedback starts from). */
+export function beliefView(h: WalkHand, b: Belief): ClassView {
+  if (b.kind === 'pre') return preClassView(b.w, availability(heroCardsOf(h)))
+  return classView(h, b.board, b.w)
+}
+
+/** Share of two ranges in common: Σ min(a ÷ Σa, b ÷ Σb) over hands (1 = the same range). */
+export function overlap(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const sa = sum(a)
+  const sb = sum(b)
+  if (sa <= 0 || sb <= 0) return 0
+  let s = 0
+  for (let j = 0; j < a.length; j++) s += Math.min(a[j] / sa, b[j] / sb)
+  return s
+}
+
+export interface DecisionChain {
+  /** Item index of the decision. */
+  index: number
+  street: 'flop' | 'turn' | 'river'
+  /** Their range: yours against the true one at this decision. */
+  range: { believed: number; truth: number; overlap: number; believedTypes: Record<HandType, number>; trueTypes: Record<HandType, number> }
+  /**
+   * Your equity (on the river, the share of their range that beats you): your estimate, the value
+   * against the range as you have it, and the true value. given − believed is the part from the
+   * estimate; believed − truth the part from the range.
+   */
+  equity: { kind: 'equity' | 'beats'; given: number | null; believed: number; truth: number }
+  price: { given: number | null; truth: number } | null
+  foldEq: { given: number | null; truth: number } | null
+  action: { yours: string; best: string | null; evLoss: number | null }
+}
+
+/** One decision taken apart for the debrief: where your numbers came from and where they went. */
+export function decisionChain(
+  h: WalkHand,
+  index: number,
+  d: DecisionSpot,
+  belief: Float64Array,
+  sheet: readonly { q: Question; given: number | null }[],
+  action: number,
+  graded: PfGraded,
+): DecisionChain {
+  const find = (k: QKind) => sheet.find((x) => x.q.kind === k)
+  const labels = d.st.node.actions.map((a) => actionLabel(a, d.st, h.hero))
+  let equity: DecisionChain['equity']
+  if (d.street === 'river') {
+    const share = (w: ArrayLike<number>) => {
+      const r = beatsShare(h, d, w)
+      return r.total > 0 ? (r.beats + r.ties / 2) / r.total : 0
+    }
+    equity = { kind: 'beats', given: find('beats')?.given ?? null, believed: share(belief), truth: share(d.vw) }
+  } else equity = { kind: 'equity', given: find('equity')?.given ?? null, believed: equityAgainst(d.eqv, belief), truth: d.equity }
+  const pq = find('price')
+  const fq = find('foldEq')
+  const best = graded.best ?? graded.mix.indexOf(Math.max(...graded.mix))
+  return {
+    index,
+    street: d.street,
+    range: {
+      believed: sum(belief),
+      truth: sum(d.vw),
+      overlap: overlap(belief, d.vw),
+      believedTypes: typeTotals(h, d.st.board, belief),
+      trueTypes: typeTotals(h, d.st.board, d.vw),
+    },
+    equity,
+    price: d.need !== null ? { given: pq?.given ?? null, truth: d.need } : null,
+    foldEq: fq ? { given: fq.given, truth: fq.q.answer } : null,
+    action: { yours: labels[action], best: best >= 0 ? labels[best] : null, evLoss: graded.evLoss ?? null },
+  }
+}
+
+/** One graded number of the hand, for the debrief verdict. */
+export interface ChainStep {
+  index: number
+  street: WStreet
+  kind: QKind
+  given: number
+  truth: number
+  grade: EstGrade
+}
+
+/** EV lost at a decision that counts as a real cost in the verdict, bb. */
+const COSTLY = 0.1
+
+/**
+ * One sentence for the debrief: the earliest number that was off, and what the numbers show at the
+ * decision after it (the equity your picture of their range gave against the true one, and the EV
+ * your action gave up). It states what the numbers show and does not claim causes they do not.
+ */
+export function debriefVerdict(steps: readonly ChainStep[], chains: readonly DecisionChain[]): string {
+  const first = [...steps].sort((a, b) => a.index - b.index).find((s) => s.grade === 'off')
+  const costly = chains.filter((c) => (c.action.evLoss ?? 0) >= COSTLY).sort((a, b) => b.action.evLoss! - a.action.evLoss!)[0]
+  if (!first) {
+    if (costly)
+      return `None of your numbers was off by more than twice its tolerance; your costliest decision was on the ${costly.street}: ${costly.action.yours.toLowerCase()} instead of ${costly.action.best?.toLowerCase()} (${bbText(costly.action.evLoss!, 2)}).`
+    return `None of your numbers was off by more than twice its tolerance, and no decision gave up ${bbText(COSTLY, 2)} or more.`
+  }
+  const where = first.kind === 'pfShare' || first.kind === 'pfEquity' || first.kind === 'beats' ? '' : first.street === 'preflop' ? ' preflop' : ` on the ${first.street}`
+  const head = `The first number that was off was ${KIND_NOUN[first.kind]}${where} (you said ${pct(first.given)}, the true value was ${pct(first.truth)})`
+  const next = chains.find((c) => c.index > first.index)
+  if (!next) return `${head}. It came after your last decision, so no decision this hand was made with it.`
+  const parts: string[] = []
+  const e = next.equity
+  const rangeGap = e.believed - e.truth
+  if (Math.abs(rangeGap) >= 0.03)
+    parts.push(
+      e.kind === 'beats'
+        ? `at your river decision, their range as you had it put ${pct(e.believed)} of their hands ahead of you, against ${pct(e.truth)} in truth`
+        : `at your ${next.street} decision, their range as you had it gave you ${pct(e.believed)} equity, against ${pct(e.truth)} in truth`,
+    )
+  const loss = next.action.evLoss
+  if (loss === null) parts.push(`you chose ${next.action.yours.toLowerCase()} there (no EVs on this flop to price it)`)
+  else if (loss >= COSTLY) parts.push(`you chose ${next.action.yours.toLowerCase()} there, ${bbText(loss, 2)} worse than ${next.action.best?.toLowerCase()}`)
+  else parts.push(`your action there (${next.action.yours.toLowerCase()}) gave up ${loss < 0.005 ? 'nothing' : `only ${bbText(loss, 2)}`}`)
+  return `${head}. After it, ${parts.join('; ')}.`
+}
+
+// ---------- The action line ----------
+
+/** Preflop actions up to step `upto` of the line, short: "UTG, HJ and CO fold", "BTN opens 2.5bb", "you call". */
+export function preflopActs(h: WalkHand, p: PreflopInput, upto: number): string[] {
+  const heroName = h.names[h.hero]
+  const out: string[] = []
+  let folds: string[] = []
+  let raises = 0
+  const flush = () => {
+    if (folds.length) out.push(`${listText(folds)} fold${folds.length === 1 ? 's' : ''}`)
+    folds = []
+  }
+  stepsOf(p.sol, p.line).forEach((s, i) => {
+    if (i > upto) return
+    const { node, action: a } = s
+    const you = node.actor === heroName
+    if (a.kind === 'fold' && !you) {
+      folds.push(node.actor)
+      return
+    }
+    flush()
+    const to = a.toBb !== undefined ? `${Number(a.toBb.toFixed(2))}bb` : ''
+    const nm = RAISE_NAMES[Math.min(raises, RAISE_NAMES.length - 1)]
+    const [base, third3] =
+      a.kind === 'raise'
+        ? raises === 0
+          ? [`open ${to}`, `opens ${to}`]
+          : [`${nm} to ${to}`, `${nm}s to ${to}`]
+        : a.kind === 'allin'
+          ? ['go all-in', 'goes all-in']
+          : a.kind === 'call'
+            ? node.toCallBb > 0
+              ? ['call', 'calls']
+              : ['check', 'checks']
+            : ['fold', 'folds']
+    out.push(you ? `you ${base}` : `${node.actor} ${third3}`)
+    if (a.kind === 'raise' || a.kind === 'allin') raises++
+  })
+  flush()
+  return out
+}
+
+/** The postflop line by street: "Flop K♠4♥2♦: BB checks, you bet 1.8bb (33%)". */
+export function postflopSegs(h: WalkHand, st: PfState): { street: WStreet; cards: number[]; acts: string[] }[] {
+  const segs: { street: WStreet; cards: number[]; acts: string[] }[] = [{ street: 'flop', cards: st.board.slice(0, 3), acts: [] }]
+  for (const s of st.steps) {
+    if (s.kind === 'card') segs.push({ street: segs.length === 1 ? 'turn' : 'river', cards: [s.card], acts: [] })
+    else segs[segs.length - 1].acts.push(s.player === h.hero ? `you ${youDo(s.label)}` : `${h.names[s.player]} ${third(s.label)}`)
+  }
+  return segs
 }
