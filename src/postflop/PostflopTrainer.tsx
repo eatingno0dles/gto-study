@@ -409,7 +409,10 @@ interface Played {
   action: number
   graded: PfGraded
   label: string
-  best: string
+  /** Every action's label at this decision, in the node's order. */
+  labels: string[]
+  /** The highest-EV action (the most frequent one where the node has no EVs). */
+  bestAction: number
   /** Chips you had put in before this decision, preflop included, bb. */
   investedBefore: number
 }
@@ -600,7 +603,7 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
       weights: hand.weights,
       st: dst,
     }
-    pushLog({ p, action, graded, label: labels[action], best: labels[best], investedBefore: START_BB - st.stacks[hand.hero] / CHIPS_PER_BB })
+    pushLog({ p, action, graded, label: labels[action], labels, bestAction: best, investedBefore: START_BB - st.stacks[hand.hero] / CHIPS_PER_BB })
     setRecords(withResult(records, recordKey(hand.spot, hand.hero, st.street), isMiss(graded.grade)))
     logDecision('full', { spot: hand.spot, st: dst, hero: hand.hero, heroCards: handCards(hand.f, hand.hero, hand.hands[hand.hero]), action, graded, hand: hand.key })
     // End-of-hand feedback: nothing about the decision is shown, and the hand moves on at once.
@@ -812,7 +815,7 @@ function HandOver({
                   <tr>
                     <th>Decision</th>
                     <th>You</th>
-                    <th>Best</th>
+                    <th>Solver, with your hand</th>
                     <th>Grade</th>
                     <th>EV lost</th>
                   </tr>
@@ -830,7 +833,20 @@ function HandOver({
                           </span>
                         </td>
                         <td>{d.label}</td>
-                        <td>{d.best}</td>
+                        <td>
+                          <ul className="hl-mix" aria-label="How often the solver takes each action with your hand">
+                            {d.labels.map((l, a) => (
+                              <li key={a} className={`${a === d.bestAction ? 'best' : ''}${a === d.action ? ' you' : ''}`}>
+                                <span className="hl-mix-label">{l}</span>
+                                <span className="hl-mix-bar" aria-hidden="true">
+                                  <i style={{ width: `${Math.round(d.graded.mix[a] * 100)}%` }} />
+                                </span>
+                                <span className="hl-mix-pct">{pct(d.graded.mix[a])}</span>
+                                <span className="hl-mix-tag">{a === d.bestAction ? 'best' : ''}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </td>
                         <td className={tone === 'good' ? 'good' : tone === 'bad' ? 'bad' : 'warn'}>{GRADE_INFO[d.graded.grade].label}</td>
                         <td className="num">{d.graded.evLoss !== undefined ? `${d.graded.evLoss.toFixed(2)}bb` : pct(d.graded.freq)}</td>
                       </tr>
@@ -840,7 +856,7 @@ function HandOver({
               </table>
             </div>
             <p className="muted small" style={{ margin: '6px 0 0' }}>
-              Open any decision for its full feedback. Where a flop has no EVs, the last column shows how often the solution takes your action.
+              The percentages are how often the solver takes each action with your exact hand; “best” marks the highest EV. Open any decision for its full feedback.
             </p>
           </>
         ) : (

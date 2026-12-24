@@ -2700,6 +2700,54 @@ table.data tr.clickable:focus-visible td {
 .hl-street {
   font-weight: 600;
 }
+/* The solver's mix at one decision: a line per action with how often it is taken. */
+.hl-mix {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(40px, 90px) max-content max-content;
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: center;
+  font-size: 0.86rem;
+}
+.hl-mix li {
+  display: contents;
+  color: var(--muted);
+}
+.hl-mix li.best > * {
+  color: var(--text);
+}
+.hl-mix li.you .hl-mix-label {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.hl-mix-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.hl-mix-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  opacity: 0.55;
+}
+.hl-mix li.best .hl-mix-bar i {
+  opacity: 1;
+}
+.hl-mix-pct {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.hl-mix-tag {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--good, var(--accent));
+}
 
 /* ---------- Weak spots ---------- */
 
@@ -2865,7 +2913,7 @@ table.data tr.clickable:focus-visible td {
   }
 }
 @media (max-width: 640px) {
-  /* The hand summary's decisions as stacked rows: street and grade, then your action and the best. */
+  /* The hand summary's decisions as stacked rows: street and grade, then your action and the solver's mix. */
   table.data.hand-log thead {
     display: none;
   }
@@ -2901,8 +2949,7 @@ table.data tr.clickable:focus-visible td {
     content: 'You: ';
     color: var(--muted);
   }
-  table.data.hand-log td:nth-child(3)::before {
-    content: 'Best: ';
-    color: var(--muted);
+  table.data.hand-log td:nth-child(3) {
+    padding-top: 4px;
   }
 }
