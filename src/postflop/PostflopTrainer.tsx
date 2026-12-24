@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { PostSetup } from '../practice/setup'
 import { StrategyGrid } from '../preflop/StrategyGrid'
 import { GRADE_INFO, isMiss, spotWeight, type SpotRecord } from '../preflop/trainer'
-import { Stat } from '../ui/controls'
+import { NextBar, Stat } from '../ui/controls'
 import { Panel } from '../ui/lesson'
+import { logDecision } from './decisionLog'
 import { CHIPS_PER_BB, handCards, handCount, type PfDecision, type PfFile } from './format'
 import { actionLabel, advance, classOf, fmtChips, gridView, initialState, lineTokens, pfColours, pfOrder, type PfState } from './game'
 import { hasEv, loadFlopEv, loadTurnEv } from './ev'
-import { MORE_SPOTS, PF_SPOTS, describeLoadError, liveSpots, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
+import { describeLoadError, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
-import { Calibration, WorkItOut } from './WorkItOut'
-import { setDetail, setFeedback, setRangeInput, useWalkProgress, type FeedbackMode, type RangeInput } from './walkStore'
 import { Story, cardText, holeOf, pct, rangesFor } from './trainerParts'
 import { decodeRiverTree, handRiverInputs, riverSettings } from './river'
 import { cachedRiver, cancelPrefetches, describeRiverError, prefetchHandRivers, solveRiver, warmSolver } from './riverClient'
 import {
   dealHands,
   deckDeal,
+  evResult,
   explainPf,
   gradePf,
   handOutcome,
@@ -29,21 +30,13 @@ import {
   type CardDeal,
   type PfGraded,
   type PfQuestion,
-  type TrainStreet,
 } from './trainer'
 
-// The postflop trainer: a hand dealt from both ranges, played out with the solved strategies up
-// to one of your flop or turn decisions. Graded by how often the solution takes your action with
-// your exact hand.
+// The postflop drills: single decisions (a hand dealt from both ranges, played out with the solved
+// strategies up to one of your flop or turn decisions) and full hands (you play every decision of
+// your seat to the end of the hand). Graded by EV lost where the library has EVs, else by how often
+// the solution takes your action with your exact hand. The Practice hub holds their settings.
 
-type Seat = 'oop' | 'ip'
-interface Setup {
-  mode: 'single' | 'full' | 'steps'
-  spots: string[]
-  seats: Seat[]
-  streets: TrainStreet[]
-  skipPure: boolean
-}
 interface Prepared {
   q: PfQuestion
   f: PfFile
@@ -52,6 +45,7 @@ interface Prepared {
   st: PfState & { node: PfDecision }
 }
 type Records = Record<string, SpotRecord>
+type Answered = { action: number; graded: PfGraded }
 
 const KEY = 'gto-study/postflop-trainer/v1'
 const RECENT = 20
@@ -72,6 +66,10 @@ function saveRecords(r: Records) {
 }
 
 const recordKey = (spot: string, hero: 0 | 1, street: string) => `${spot}|${hero}|${street}`
+const withResult = (records: Records, key: string, miss: boolean): Records => ({
+  ...records,
+  [key]: { recent: [miss ? 0 : 1, ...(records[key]?.recent ?? [])].slice(0, RECENT) },
+})
 
 /**
  * Puts the solver's EVs on the flop decisions (and, on the turn, that card's decisions) when the
@@ -95,7 +93,7 @@ async function prepare(q: PfQuestion): Promise<Prepared> {
 }
 
 /** Draws a new question: spots you miss more come up more, flops by how often they occur. */
-async function makeQuestion(setup: Setup, records: Records): Promise<Prepared> {
+async function makeQuestion(setup: PostSetup, records: Records): Promise<Prepared> {
   const keys = setup.spots.flatMap((spot) =>
     setup.seats.flatMap((s) => setup.streets.map((street) => ({ spot, hero: (s === 'oop' ? 0 : 1) as 0 | 1, street }))),
   )
@@ -118,25 +116,27 @@ async function makeQuestion(setup: Setup, records: Records): Promise<Prepared> {
   throw new Error('Could not deal a hand for this drill. Try adding more spots or streets.')
 }
 
-export function PostflopTrainer() {
-  const [setup, setSetup] = useState<Setup>({ mode: 'single', spots: [PF_SPOTS[0].id], seats: ['oop', 'ip'], streets: ['flop'], skipPure: true })
+/** Ignores keys typed into form fields and keys with modifiers. */
+const ignoreKey = (e: KeyboardEvent) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return true
+  const tag = (e.target as HTMLElement | null)?.tagName
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA'
+}
+
+const bbSigned = (x: number) => `${x >= 0.005 ? '+' : x <= -0.005 ? '−' : ''}${Math.abs(x).toFixed(1)}bb`
+const toneOf = (x: number | null) => (x === null ? undefined : x > 0.005 ? 'good' : x < -0.005 ? 'bad' : undefined)
+
+// ---------- Single decisions ----------
+
+export function SingleDrill({ setup }: { setup: PostSetup }) {
   const [records, setRecords] = useState<Records>(loadRecords)
-  const [more, setMore] = useState<typeof MORE_SPOTS>([])
-  useEffect(() => {
-    let on = true
-    void liveSpots().then((m) => on && setMore(m))
-    return () => {
-      on = false
-    }
-  }, [])
   const [cur, setCur] = useState<Prepared | null>(null)
-  const [started, setStarted] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [answer, setAnswer] = useState<{ action: number; graded: PfGraded } | null>(null)
+  const [answer, setAnswer] = useState<Answered | null>(null)
   const [queue, setQueue] = useState<{ q: PfQuestion; due: number }[]>([])
   const [count, setCount] = useState(0)
-  const [session, setSession] = useState({ n: 0, good: 0, misses: 0 })
+  const [session, setSession] = useState({ n: 0, good: 0, misses: 0, lost: 0, evN: 0 })
   const ahead = useRef<Promise<Prepared> | null>(null)
 
   const next = useCallback(async () => {
@@ -169,6 +169,13 @@ export function PostflopTrainer() {
     }
   }, [count, queue, setup, records])
 
+  const started = useRef(false)
+  useEffect(() => {
+    if (started.current) return
+    started.current = true
+    void next()
+  }, [next])
+
   const answerWith = useCallback(
     (action: number) => {
       if (!cur || answer || loading) return
@@ -181,22 +188,20 @@ export function PostflopTrainer() {
         n: s.n + 1,
         good: s.good + (graded.grade === 'best' || graded.grade === 'correct' ? 1 : 0),
         misses: s.misses + (miss ? 1 : 0),
+        lost: s.lost + (graded.evLoss ?? 0),
+        evN: s.evN + (graded.evLoss !== undefined ? 1 : 0),
       }))
-      const key = recordKey(q.spot, q.hero, st.street)
-      const nextRecords = { ...records, [key]: { recent: [miss ? 0 : 1, ...(records[key]?.recent ?? [])].slice(0, RECENT) } }
+      const nextRecords = withResult(records, recordKey(q.spot, q.hero, st.street), miss)
       setRecords(nextRecords)
       saveRecords(nextRecords)
+      logDecision('single', { spot: q.spot, st, hero: q.hero, heroCards: handCards(f, q.hero, q.hands[q.hero]), action, graded })
     },
     [cur, answer, loading, count, records],
   )
 
   useEffect(() => {
-    if (!started) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || !cur) return
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
-      if (loading) return
+      if (ignoreKey(e) || !cur || loading) return
       if (!answer) {
         const k = Number(e.key)
         if (k >= 1 && k <= cur.st.node.actions.length) answerWith(k - 1)
@@ -207,112 +212,9 @@ export function PostflopTrainer() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [started, cur, answer, loading, answerWith, next])
+  }, [cur, answer, loading, answerWith, next])
 
-  const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
-  const ready = setup.spots.length > 0 && setup.seats.length > 0 && (setup.mode !== 'single' || setup.streets.length > 0)
-
-  if (!started) {
-    return (
-      <Panel title="Set up a postflop drill">
-        <div className="stack">
-          <ChipRow
-            label="Mode"
-            items={[
-              ['single', 'Single decisions'],
-              ['full', 'Play full hands'],
-              ['steps', 'Work it out'],
-            ]}
-            on={[setup.mode]}
-            onToggle={(v) => setSetup({ ...setup, mode: v as Setup['mode'] })}
-          />
-          <ChipRow label="Spots" items={PF_SPOTS.map((s) => [s.id, s.label])} on={setup.spots} onToggle={(v) => setSetup({ ...setup, spots: toggle(setup.spots, v) })} />
-          {more.length > 0 && (
-            <details open={more.some((s) => setup.spots.includes(s.id))}>
-              <summary className="muted small" style={{ cursor: 'pointer' }}>
-                More spots ({more.length}): other 3-bet pots, 4-bet pots and small-blind calls
-              </summary>
-              <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
-                {[...new Set(more.map((s) => s.group))].map((g) => (
-                  <ChipRow
-                    key={g}
-                    label={g}
-                    items={more.filter((s) => s.group === g).map((s) => [s.id, s.label])}
-                    on={setup.spots}
-                    onToggle={(v) => setSetup({ ...setup, spots: toggle(setup.spots, v) })}
-                  />
-                ))}
-              </div>
-            </details>
-          )}
-          <ChipRow
-            label="Your seat"
-            items={[
-              ['oop', 'Out of position'],
-              ['ip', 'In position'],
-            ]}
-            on={setup.seats}
-            onToggle={(v) => setSetup({ ...setup, seats: toggle(setup.seats, v as Seat) })}
-          />
-{setup.mode === 'single' && (
-            <>
-          <ChipRow
-            label="Street"
-            items={[
-              ['flop', 'Flop'],
-              ['turn', 'Turn'],
-            ]}
-            on={setup.streets}
-            onToggle={(v) => setSetup({ ...setup, streets: toggle(setup.streets, v as TrainStreet) })}
-          />
-          <label className="btn-row small" style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={setup.skipPure} onChange={(e) => setSetup({ ...setup, skipPure: e.target.checked })} />
-            <span>Skip most automatic decisions (hands the solution plays one way 97%+ of the time)</span>
-          </label>
-            </>
-          )}
-          {setup.mode === 'steps' && <WalkSetup />}
-          <div className="btn-row">
-            <button
-              className="btn btn-primary"
-              disabled={!ready}
-              onClick={() => {
-                ahead.current = null
-                setStarted(true)
-                if (setup.mode === 'single') void next()
-              }}
-            >
-              Start
-            </button>
-            <span className="muted small">Keys: 1–5 to answer, Space for the next hand.</span>
-          </div>
-          <p className="muted small" style={{ margin: 0 }}>
-            {setup.mode === 'single'
-              ? 'Both players are dealt a real hand from their preflop ranges, and the hand is played out with the solved strategies until it is your turn on the chosen street.'
-              : setup.mode === 'full'
-                ? 'Both players are dealt a real hand. You make every decision for your seat; your opponent plays the solved strategy for its exact cards, and the hand runs from the flop to a fold or a showdown. Rivers are solved in your browser when they come.'
-                : 'A whole hand, from preflop to the end, taken apart into the numbers behind it. After each of your opponent’s actions you estimate what it says about their range, and watch the range narrow; at each of your decisions you estimate your equity, the price and how often a bet gets folds, then decide. Afterwards you see the solver’s EV of every action, and your action’s EV split into where it comes from: their folds, their calls, their raises, and the later streets.'}{' '}
-            Each new flop is a 1–3 MB download.
-          </p>
-        </div>
-      </Panel>
-    )
-  }
-
-  if (setup.mode === 'steps') return <WorkItOut spots={setup.spots} seats={setup.seats} onExit={() => setStarted(false)} />
-
-  if (setup.mode === 'full')
-    return (
-      <FullHand
-        setup={setup}
-        records={records}
-        onRecords={(r) => {
-          setRecords(r)
-          saveRecords(r)
-        }}
-        onExit={() => setStarted(false)}
-      />
-    )
+  const link = cur ? `#/solver?${new URLSearchParams({ pf: cur.q.spot, f: cur.q.flop, ...(cur.q.line.length ? { pl: cur.q.line.join('-') } : {}) }).toString()}` : ''
 
   return (
     <>
@@ -320,6 +222,7 @@ export function PostflopTrainer() {
         <Stat label="Hands" value={session.n} />
         <Stat label="Best or correct" value={session.n ? pct(session.good / session.n) : '–'} />
         <Stat label="Misses" value={session.misses} tone={session.misses ? 'bad' : undefined} />
+        <Stat label="EV lost per decision" value={session.evN ? `${(session.lost / session.evN).toFixed(2)}bb` : '–'} />
       </div>
       {error && (
         <Panel title="Could not deal a hand">
@@ -332,106 +235,46 @@ export function PostflopTrainer() {
         </Panel>
       )}
       {!cur && loading && <p className="muted">Dealing…</p>}
-      {cur && <Question p={cur} answer={answer} loading={loading} onAnswer={answerWith} onNext={() => void next()} />}
-      <div className="btn-row">
-        <button
-          className="btn btn-ghost btn-sm"
-          onClick={() => {
-            setStarted(false)
-            setCur(null)
-            ahead.current = null
-          }}
-        >
-          ← Change drill
-        </button>
-      </div>
+      {cur && (
+        <Question
+          p={cur}
+          answer={answer}
+          onAnswer={answerWith}
+          bar={
+            <NextBar>
+              <button className="btn btn-primary" autoFocus onClick={() => void next()} disabled={loading}>
+                {loading ? 'Dealing…' : 'Next hand'}
+              </button>
+              <a className="btn btn-ghost" href={link}>
+                Open in solver
+              </a>
+            </NextBar>
+          }
+        />
+      )}
     </>
   )
 }
 
-function WalkSetup() {
-  const p = useWalkProgress()
-  return (
-    <>
-      <ChipRow
-        label="Detail"
-        items={[
-          ['key', 'Key steps'],
-          ['every', 'Every step'],
-        ]}
-        on={[p.detail]}
-        onToggle={(v) => setDetail(v as 'key' | 'every')}
-      />
-      <p className="muted small" style={{ margin: '-6px 0 0' }}>
-        {p.detail === 'key'
-          ? 'Key steps: about 6–9 questions a hand. Actions that tell you little are narrated, equity is asked only when something changed, and the price question fades once you get it right five times in a row.'
-          : 'Every step: every range question, equity at every decision, the price every time, and whether your hand will make more or less than its equity from here.'}
-      </p>
-      <ChipRow
-        label="Range questions"
-        items={[
-          ['paint', 'Paint the range'],
-          ['type', 'Type a percentage'],
-        ]}
-        on={[p.rangeInput]}
-        onToggle={(v) => setRangeInput(v as RangeInput)}
-      />
-      <p className="muted small" style={{ margin: '-6px 0 0' }}>
-        {p.rangeInput === 'paint'
-          ? 'Paint the range: mark the hands in their range that take the action on the 13×13 grid, then see which ones you had too wide and which you missed.'
-          : 'Type a percentage: estimate the share of their range that takes the action.'}
-      </p>
-      <ChipRow
-        label="Feedback"
-        items={[
-          ['step', 'After each step'],
-          ['end', 'At the end of the hand'],
-        ]}
-        on={[p.feedback]}
-        onToggle={(v) => setFeedback(v as FeedbackMode)}
-      />
-      <p className="muted small" style={{ margin: '-6px 0 0' }}>
-        {p.feedback === 'step'
-          ? 'After each step: every number is checked as soon as you give it, so a mistake is corrected before the next one.'
-          : 'At the end of the hand: nothing is checked until the hand is over. Your picture of their range carries forward, so an early mistake keeps costing you; the debrief then shows where it started.'}
-      </p>
-      <Calibration />
-    </>
-  )
-}
-
-function ChipRow({ label, items, on, onToggle }: { label: string; items: [string, string][]; on: string[]; onToggle: (v: string) => void }) {
-  return (
-    <div>
-      <div className="muted small" style={{ marginBottom: 4 }}>
-        {label}
-      </div>
-      <div className="btn-row">
-        {items.map(([id, text]) => (
-          <button key={id} className={`chip${on.includes(id) ? ' on' : ''}`} aria-pressed={on.includes(id)} onClick={() => onToggle(id)}>
-            {text}
-          </button>
-        ))}
-      </div>
-    </div>
-  )
-}
-
+/**
+ * One decision: the table, the story, then the action buttons; once answered, `bar` (the primary
+ * button) takes the place of the action buttons and the feedback follows.
+ */
 function Question({
   p,
   answer,
-  loading,
   onAnswer,
-  onNext,
+  bar,
   full = false,
+  tag,
 }: {
   p: Prepared
-  answer: { action: number; graded: PfGraded } | null
-  loading: boolean
-  onAnswer: (a: number) => void
-  onNext: () => void
-  /** Full-hand mode: the opponent's cards stay hidden and the button continues the hand. */
+  answer: Answered | null
+  onAnswer?: (a: number) => void
+  bar?: ReactNode
+  /** Full-hand mode: the opponent's cards stay hidden. */
   full?: boolean
+  tag?: ReactNode
 }) {
   const { q, f, index, st } = p
   const players: [string, string] = [index.spot.oop, index.spot.ip]
@@ -451,7 +294,7 @@ function Question({
   return (
     <Panel
       title={`${index.spot.label} · you are ${players[hero]}`}
-      tag={<span className={`tag${q.review ? ' tag-warn' : ''}`}>{q.review ? 'Review of a miss' : `${st.street[0].toUpperCase()}${st.street.slice(1)}`}</span>}
+      tag={tag ?? <span className={`tag${q.review ? ' tag-warn' : ''}`}>{q.review ? 'Review of a miss' : `${st.street[0].toUpperCase()}${st.street.slice(1)}`}</span>}
     >
       <PostflopTable st={st} players={players} bottom={players[hero]} viewing={null} shown={shown} />
       <Story st={st} players={players} hero={hero} heroCards={heroCards}>
@@ -460,42 +303,23 @@ function Question({
           {toCall > 0 ? ` · ${fmtChips(toCall)} to call` : ''}
         </span>
       </Story>
-      <div className="btn-row" style={{ marginTop: 14, justifyContent: 'center' }}>
-        {node.actions.map((_, i) => (
-          <button
-            key={i}
-            className={`btn act-btn${answer?.action === i ? ' chosen' : ''}`}
-            style={{ borderColor: colours[i] }}
-            disabled={!!answer}
-            onClick={() => onAnswer(i)}
-          >
-            <span className="q-key">{i + 1}</span> {labels[i]}
-            {answer && <span className="num muted"> · {pct(answer.graded.mix[i])}</span>}
-          </button>
-        ))}
-      </div>
-      {answer && <Feedback p={p} labels={labels} answer={answer} loading={loading} onNext={onNext} villainCards={villainCards} full={full} />}
+      {answer ? (
+        bar
+      ) : (
+        <div className="btn-row act-bar">
+          {node.actions.map((_, i) => (
+            <button key={i} className="btn act-btn" style={{ borderColor: colours[i] }} disabled={!onAnswer} onClick={() => onAnswer?.(i)}>
+              <span className="q-key">{i + 1}</span> {labels[i]}
+            </button>
+          ))}
+        </div>
+      )}
+      {answer && <Feedback p={p} labels={labels} answer={answer} villainCards={villainCards} full={full} />}
     </Panel>
   )
 }
 
-function Feedback({
-  p,
-  labels,
-  answer,
-  loading,
-  onNext,
-  villainCards,
-  full,
-}: {
-  p: Prepared
-  labels: string[]
-  answer: { action: number; graded: PfGraded }
-  loading: boolean
-  onNext: () => void
-  villainCards: number[]
-  full: boolean
-}) {
+function Feedback({ p, labels, answer, villainCards, full }: { p: Prepared; labels: string[]; answer: Answered; villainCards: number[]; full: boolean }) {
   const { q, f, index, st, weights } = p
   const hero = q.hero
   const players: [string, string] = [index.spot.oop, index.spot.ip]
@@ -509,7 +333,6 @@ function Feedback({
   )
   const heroCards = handCards(f, hero, q.hands[hero])
   const theirRead = readHand(villainCards, st.board)
-  const link = `#/solver?${new URLSearchParams({ pf: q.spot, f: q.flop, ...(q.line.length ? { pl: q.line.join('-') } : {}) }).toString()}`
   const best = g.mix.indexOf(Math.max(...g.mix))
 
   return (
@@ -527,6 +350,7 @@ function Feedback({
         </span>
       </div>
       <p style={{ margin: '6px 0 10px' }}>
+        You chose <strong>{labels[answer.action].toLowerCase()}</strong>.{' '}
         {g.sizeOnly
           ? `The solution does bet or raise this hand, but mostly at another size: ${labels[best].toLowerCase()}. `
           : g.grade !== 'best' && g.mix[best] > 0.5
@@ -568,16 +392,6 @@ function Feedback({
               : 'This flop has no EVs in the library yet, so answers are graded by how often the solution takes your action with your exact hand: its most frequent action is best, 20% or more is correct, 3% or more an inaccuracy, less is wrong. Betting a hand the solution bets, at another size, counts as an inaccuracy.'}
           </p>
           {isMiss(g.grade) && !q.review && !full && <p style={{ margin: 0 }}>This hand will come back in a few questions.</p>}
-          <div className="btn-row">
-            <button className="btn btn-primary" autoFocus onClick={onNext} disabled={loading}>
-              {loading ? (full ? 'Playing on…' : 'Dealing…') : full ? 'Continue the hand' : 'Next hand'}
-            </button>
-            {!full && (
-              <a className="btn btn-ghost" href={link}>
-                Open in solver
-              </a>
-            )}
-          </div>
         </div>
       </div>
     </div>
@@ -589,11 +403,15 @@ const evStr = (x: number) => `${x < -0.0049 ? '−' : '+'}${Math.abs(x).toFixed(
 
 // ---------- Full hands ----------
 
+/** One of your decisions in a full hand, kept so the summary can show it again exactly as it was. */
 interface Played {
-  street: string
-  label: string
+  p: Prepared
+  action: number
   graded: PfGraded
+  label: string
   best: string
+  /** Chips you had put in before this decision, preflop included, bb. */
+  investedBefore: number
 }
 interface HandSetup {
   f: PfFile
@@ -606,29 +424,69 @@ interface HandSetup {
   /** Turn and river cards, from a deck shuffled when the hand is dealt (so rivers can be solved early). */
   deal: CardDeal
   rec: PfFlopRecord
+  /** When the hand was dealt: the decision log's hand key. */
+  key: number
+}
+/** A finished hand's numbers for the session tiles. */
+interface HandTally {
+  n: number
+  good: number
+  lost: number
+  evN: number
+  net: number
+  ev: number | null
 }
 
 const START_BB = 100
 
-function FullHand({
-  setup,
-  records,
-  onRecords,
-  onExit,
-}: {
-  setup: Setup
-  records: Records
-  onRecords: (r: Records) => void
-  onExit: () => void
-}) {
+const tallyOf = (log: readonly Played[]) => ({
+  n: log.length,
+  good: log.filter((d) => d.graded.grade === 'best' || d.graded.grade === 'correct').length,
+  lost: log.reduce((s, d) => s + (d.graded.evLoss ?? 0), 0),
+  evN: log.filter((d) => d.graded.evLoss !== undefined).length,
+})
+
+/** What the hand was worth by EV (see evResult), from your logged decisions. */
+const handEv = (log: readonly Played[]) =>
+  evResult(
+    log.map((d) => ({
+      bestEv: d.graded.evs && d.graded.best !== undefined ? d.graded.evs[d.graded.best] : undefined,
+      evLoss: d.graded.evLoss,
+      investedBefore: d.investedBefore,
+    })),
+  )
+
+/** Your actual result, bb, counting the preflop chips. */
+function netOf(h: HandSetup, s: PfState): number {
+  const out = handOutcome(h.f, s, h.hands)
+  const invested = START_BB - s.stacks[h.hero] / CHIPS_PER_BB
+  const won = out.winner === h.hero ? out.pot : out.winner === null ? out.pot / 2 : 0
+  return won / CHIPS_PER_BB - invested
+}
+
+export function FullHandDrill({ setup }: { setup: PostSetup }) {
+  const end = setup.feedback === 'end'
+  const [records, setRecordsState] = useState<Records>(loadRecords)
   const [hand, setHand] = useState<HandSetup | null>(null)
   const [st, setSt] = useState<PfState | null>(null)
   const [busy, setBusy] = useState<string | null>('Dealing…')
   const [error, setError] = useState<string | null>(null)
-  const [answer, setAnswer] = useState<{ action: number; graded: PfGraded } | null>(null)
+  const [answer, setAnswer] = useState<Answered | null>(null)
   const [log, setLog] = useState<Played[]>([])
-  const [session, setSession] = useState({ hands: 0, decisions: 0, good: 0, net: 0 })
+  const [done, setDone] = useState<HandTally[]>([])
+  const [peek, setPeek] = useState<number | null>(null)
+  const logRef = useRef<Played[]>([])
+  const counted = useRef<PfState | null>(null)
   const started = useRef(false)
+
+  const setRecords = (r: Records) => {
+    setRecordsState(r)
+    saveRecords(r)
+  }
+  const pushLog = (d: Played) => {
+    logRef.current = [...logRef.current, d]
+    setLog(logRef.current)
+  }
 
   const solverFor = useCallback(
     (h: HandSetup): RiverSolve =>
@@ -649,27 +507,26 @@ function FullHand({
     return () => cancelPrefetches('trainer')
   }, [])
 
-  const finish = useCallback(
-    (h: HandSetup, s: PfState) => {
-      setSt(s)
-      setBusy(null)
-      if (s.node.tag === 0) {
-        // While you decide, solve the rivers this hand can reach before your next river decision.
-        prefetchHandRivers(h.f, s, h.weights, h.hands, h.hero, h.deal, riverSettings(h.index))
-      } else {
-        const out = handOutcome(h.f, s, h.hands)
-        const invested = START_BB - s.stacks[h.hero] / CHIPS_PER_BB
-        const won = out.winner === h.hero ? out.pot : out.winner === null ? out.pot / 2 : 0
-        setSession((x) => ({ ...x, hands: x.hands + 1, net: x.net + won / CHIPS_PER_BB - invested }))
-      }
-    },
-    [],
-  )
+  const finish = useCallback((h: HandSetup, s: PfState) => {
+    setSt(s)
+    setBusy(null)
+    if (s.node.tag === 0) {
+      // While you decide, solve the rivers this hand can reach before your next river decision.
+      prefetchHandRivers(h.f, s, h.weights, h.hands, h.hero, h.deal, riverSettings(h.index))
+    } else if (counted.current !== s) {
+      // The hand is over: its numbers join the session (in end-of-hand mode, only now).
+      counted.current = s
+      const l = logRef.current
+      setDone((x) => [...x, { ...tallyOf(l), net: netOf(h, s), ev: handEv(l) }])
+    }
+  }, [])
 
   const deal = useCallback(async () => {
     setError(null)
     setBusy('Dealing…')
     setAnswer(null)
+    setPeek(null)
+    logRef.current = []
     setLog([])
     try {
       const keys = setup.spots.flatMap((spot) => setup.seats.map((seat) => ({ spot, hero: (seat === 'oop' ? 0 : 1) as 0 | 1 })))
@@ -679,7 +536,18 @@ function FullHand({
       const [f, weights] = await Promise.all([loadFlop(k.spot, rec.file), rangesFor(index)])
       const hands = dealHands(f, weights, k.hero, Math.random)
       if (!hands) throw new Error('Could not deal a hand on this flop. Try again.')
-      const h: HandSetup = { f, index, weights, hero: k.hero, hands, flop: rec.flop, spot: k.spot, deal: deckDeal(shuffledDeck(f, hands, Math.random)), rec }
+      const h: HandSetup = {
+        f,
+        index,
+        weights,
+        hero: k.hero,
+        hands,
+        flop: rec.flop,
+        spot: k.spot,
+        deal: deckDeal(shuffledDeck(f, hands, Math.random)),
+        rec,
+        key: Date.now(),
+      }
       await withEvs(k.spot, rec, initialState(f))
       setHand(h)
       setSt(null)
@@ -698,70 +566,104 @@ function FullHand({
     void deal()
   }, [deal])
 
-  const answerWith = useCallback(
-    (action: number) => {
-      if (!hand || !st || st.node.tag !== 0 || answer || busy) return
-      const node = st.node
-      const graded = gradePf(node, handCount(hand.f, hand.hero), hand.hands[hand.hero], action, st.pot + st.invested[0] + st.invested[1])
-      const labels = node.actions.map((a) => actionLabel(a, st, hand.hero))
-      const best = graded.best ?? graded.mix.indexOf(Math.max(...graded.mix))
-      setAnswer({ action, graded })
-      setLog((l) => [...l, { street: st.street, label: labels[action], graded, best: labels[best] }])
-      const miss = isMiss(graded.grade)
-      setSession((x) => ({ ...x, decisions: x.decisions + 1, good: x.good + (graded.grade === 'best' || graded.grade === 'correct' ? 1 : 0) }))
-      const key = recordKey(hand.spot, hand.hero, st.street)
-      onRecords({ ...records, [key]: { recent: [miss ? 0 : 1, ...(records[key]?.recent ?? [])].slice(0, RECENT) } })
+  /** Plays your action and on to your next decision or the end of the hand. */
+  const playOn = useCallback(
+    async (from: PfState, action: number) => {
+      if (!hand) return
+      setBusy('Playing on…')
+      try {
+        const after = advance(hand.f, from, { action })!
+        setAnswer(null)
+        setSt(after)
+        const s = await playToHero(hand.f, after, hand.hands, hand.hero, Math.random, solverFor(hand), hand.deal)
+        await withEvs(hand.spot, hand.rec, s)
+        finish(hand, s)
+      } catch (e) {
+        setBusy(null)
+        setError(describeRiverError(e))
+      }
     },
-    [hand, st, answer, busy, records, onRecords],
+    [hand, solverFor, finish],
   )
 
-  const carryOn = useCallback(async () => {
-    if (!hand || !st || !answer) return
-    setBusy('Playing on…')
-    try {
-      const after = advance(hand.f, st, { action: answer.action })!
-      setAnswer(null)
-      setSt(after)
-      const s = await playToHero(hand.f, after, hand.hands, hand.hero, Math.random, solverFor(hand), hand.deal)
-      await withEvs(hand.spot, hand.rec, s)
-      finish(hand, s)
-    } catch (e) {
-      setBusy(null)
-      setError(describeRiverError(e))
+  const answerWith = (action: number) => {
+    if (!hand || !st || st.node.tag !== 0 || answer || busy) return
+    const dst = st as PfState & { node: PfDecision }
+    const node = dst.node
+    const graded = gradePf(node, handCount(hand.f, hand.hero), hand.hands[hand.hero], action, st.pot + st.invested[0] + st.invested[1])
+    const labels = node.actions.map((a) => actionLabel(a, st, hand.hero))
+    const best = graded.best ?? graded.mix.indexOf(Math.max(...graded.mix))
+    const p: Prepared = {
+      q: { spot: hand.spot, flop: hand.flop, line: lineTokens(st), hero: hand.hero, hands: hand.hands },
+      f: hand.f,
+      index: hand.index,
+      weights: hand.weights,
+      st: dst,
     }
-  }, [hand, st, answer, solverFor, finish])
+    pushLog({ p, action, graded, label: labels[action], best: labels[best], investedBefore: START_BB - st.stacks[hand.hero] / CHIPS_PER_BB })
+    setRecords(withResult(records, recordKey(hand.spot, hand.hero, st.street), isMiss(graded.grade)))
+    logDecision('full', { spot: hand.spot, st: dst, hero: hand.hero, heroCards: handCards(hand.f, hand.hero, hand.hands[hand.hero]), action, graded, hand: hand.key })
+    // End-of-hand feedback: nothing about the decision is shown, and the hand moves on at once.
+    if (end) void playOn(st, action)
+    else setAnswer({ action, graded })
+  }
+
+  const carryOn = () => {
+    if (st && answer && !busy) void playOn(st, answer.action)
+  }
 
   const over = !!st && st.node.tag !== 0 && !busy
 
+  // Opening a decision from the summary starts at its table; going back returns to the decision list.
+  const lastPeek = useRef<number | null>(null)
+  useEffect(() => {
+    if (peek !== null) window.scrollTo({ top: 0 })
+    else if (lastPeek.current !== null) document.querySelector('.hand-log')?.scrollIntoView({ block: 'center' })
+    lastPeek.current = peek
+  }, [peek])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || busy) return
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
-      if (st && st.node.tag === 0 && !answer) {
+      if (ignoreKey(e) || busy) return
+      if (peek !== null) {
+        if (e.key === ' ' || e.key === 'Enter' || e.key === 'Escape') {
+          e.preventDefault()
+          setPeek(null)
+        }
+      } else if (st && st.node.tag === 0 && !answer) {
         const k = Number(e.key)
         if (k >= 1 && k <= st.node.actions.length) answerWith(k - 1)
       } else if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault()
-        void (over ? deal() : carryOn())
+        if (over) void deal()
+        else carryOn()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [st, answer, busy, over, answerWith, carryOn, deal])
+  })
+
+  // Session numbers: finished hands, plus (with feedback after each decision) the hand being played.
+  const live = end || over ? { n: 0, good: 0, lost: 0, evN: 0 } : tallyOf(log)
+  const tot = done.reduce((a, h) => ({ n: a.n + h.n, good: a.good + h.good, lost: a.lost + h.lost, evN: a.evN + h.evN }), live)
+  const net = done.reduce((s, h) => s + h.net, 0)
+  const evHands = done.filter((h) => h.ev !== null)
+  const ev = evHands.reduce((s, h) => s + h.ev!, 0)
+  const players: [string, string] | null = hand ? [hand.index.spot.oop, hand.index.spot.ip] : null
 
   return (
     <>
       <div className="stats">
-        <Stat label="Hands played" value={session.hands} />
-        <Stat label="Decisions" value={session.decisions} />
-        <Stat label="Best or correct" value={session.decisions ? pct(session.good / session.decisions) : '–'} />
-        <Stat
-          label="Won or lost"
-          value={`${session.net >= 0 ? '+' : '−'}${Math.abs(session.net).toFixed(1)}bb`}
-          tone={session.net > 0 ? 'good' : session.net < 0 ? 'bad' : undefined}
-        />
+        <Stat label="Hands played" value={done.length} />
+        <Stat label="Best or correct" value={tot.n ? pct(tot.good / tot.n) : '–'} />
+        <Stat label="EV lost per decision" value={tot.evN ? `${(tot.lost / tot.evN).toFixed(2)}bb` : '–'} />
+        <Stat label="EV won or lost" value={evHands.length ? bbSigned(ev) : '–'} tone={evHands.length ? toneOf(ev) : undefined} />
+        <Stat label="Actual won or lost" value={bbSigned(net)} tone={toneOf(net)} />
       </div>
+      <p className="muted small stats-note">
+        EV: what your decisions were worth on average, with the luck of the cards removed. Actual: the chips you won or lost.
+        {end ? ' Feedback comes at the end of each hand.' : ''}
+      </p>
       {error && (
         <Panel title="Something went wrong">
           <p className="bad" style={{ marginTop: 0 }}>
@@ -782,45 +684,87 @@ function FullHand({
             st: st as PfState & { node: PfDecision },
           }}
           answer={answer}
-          loading={!!busy}
           onAnswer={answerWith}
-          onNext={() => void carryOn()}
           full
+          bar={
+            <NextBar>
+              <button className="btn btn-primary" autoFocus onClick={carryOn}>
+                Continue the hand
+              </button>
+            </NextBar>
+          }
+        />
+      ) : hand && st && over && peek !== null && log[peek] ? (
+        <Question
+          p={log[peek].p}
+          answer={{ action: log[peek].action, graded: log[peek].graded }}
+          full
+          tag={
+            <span className="tag">
+              Decision {peek + 1} of {log.length} · {log[peek].p.st.street}
+            </span>
+          }
+          bar={
+            <NextBar>
+              <button className="btn btn-primary" autoFocus onClick={() => setPeek(null)}>
+                ← Back to the hand summary
+              </button>
+            </NextBar>
+          }
         />
       ) : hand && st && over ? (
-        <HandOver hand={hand} st={st} log={log} onNext={() => void deal()} />
+        <HandOver hand={hand} st={st} log={log} onNext={() => void deal()} onOpen={setPeek} />
       ) : (
         hand &&
-        st && (
-          <Panel title={`${hand.index.spot.label} · you are ${[hand.index.spot.oop, hand.index.spot.ip][hand.hero]}`}>
-            <PostflopTable st={st} players={[hand.index.spot.oop, hand.index.spot.ip]} bottom={[hand.index.spot.oop, hand.index.spot.ip][hand.hero]} viewing={null} shown={hand.hero === 0 ? [holeOf(hand.f, 0, hand.hands[0]), null] : [null, holeOf(hand.f, 1, hand.hands[1])]} />
+        st &&
+        players && (
+          <Panel title={`${hand.index.spot.label} · you are ${players[hand.hero]}`}>
+            <PostflopTable
+              st={st}
+              players={players}
+              bottom={players[hand.hero]}
+              viewing={null}
+              shown={hand.hero === 0 ? [holeOf(hand.f, 0, hand.hands[0]), null] : [null, holeOf(hand.f, 1, hand.hands[1])]}
+            />
+            <Story st={st} players={players} hero={hand.hero} heroCards={holeOf(hand.f, hand.hero, hand.hands[hand.hero])} />
+            {busy && (
+              <p className="act-wait muted" role="status">
+                {busy}
+              </p>
+            )}
           </Panel>
         )
       )}
-      {busy && (
+      {busy && !(hand && st) && (
         <p className="muted" role="status">
           {busy}
         </p>
       )}
-      <div className="btn-row">
-        <button className="btn btn-ghost btn-sm" onClick={onExit}>
-          ← Change drill
-        </button>
-      </div>
     </>
   )
 }
 
-function HandOver({ hand, st, log, onNext }: { hand: HandSetup; st: PfState; log: Played[]; onNext: () => void }) {
+function HandOver({
+  hand,
+  st,
+  log,
+  onNext,
+  onOpen,
+}: {
+  hand: HandSetup
+  st: PfState
+  log: Played[]
+  onNext: () => void
+  onOpen: (i: number) => void
+}) {
   const players: [string, string] = [hand.index.spot.oop, hand.index.spot.ip]
   const hero = hand.hero
   const villain = (1 - hero) as 0 | 1
   const out = handOutcome(hand.f, st, hand.hands)
   const heroCards = holeOf(hand.f, hero, hand.hands[hero])
   const villainCards = holeOf(hand.f, villain, hand.hands[villain])
-  const invested = START_BB - st.stacks[hero] / CHIPS_PER_BB
-  const won = out.winner === hero ? out.pot : out.winner === null ? out.pot / 2 : 0
-  const net = won / CHIPS_PER_BB - invested
+  const net = netOf(hand, st)
+  const ev = handEv(log)
   const shown: [number[] | null, number[] | null] = [null, null]
   shown[hero] = heroCards
   shown[villain] = villainCards
@@ -839,55 +783,69 @@ function HandOver({ hand, st, log, onNext }: { hand: HandSetup; st: PfState; log
     <Panel title={`${hand.index.spot.label} · you are ${players[hero]}`} tag={<span className="tag">Hand over</span>}>
       <PostflopTable st={st} players={players} bottom={players[hero]} viewing={null} shown={shown} />
       <Story st={st} players={players} hero={hero} heroCards={heroCards} />
-      <div className={`q-feedback ${net >= 0 ? 'ok' : 'no'}`} style={{ marginTop: 10 }}>
-        <div className={`q-verdict ${net > 0 ? 'good' : net < 0 ? 'bad' : ''}`}>
-          {result}{' '}
-          <span className="muted" style={{ fontWeight: 500 }}>
-            ({net >= 0 ? '+' : '−'}
-            {Math.abs(net).toFixed(1)}bb for you, counting the preflop chips)
+      <NextBar>
+        <button className="btn btn-primary" autoFocus onClick={onNext}>
+          Next hand
+        </button>
+        <a className="btn btn-ghost" href={link}>
+          Replay in the solver
+        </a>
+      </NextBar>
+      <div className={`q-feedback hand-over ${net >= 0 ? 'ok' : 'no'}`}>
+        <div className={`q-verdict ${net > 0 ? 'good' : net < 0 ? 'bad' : ''}`}>{result}</div>
+        <p className="hand-result">
+          <span>
+            EV <strong className={toneOf(ev) ?? ''}>{ev === null ? '–' : bbSigned(ev)}</strong>
           </span>
-        </div>
-        <p style={{ margin: '6px 0 10px' }}>
-          {players[villain]} held <strong>{villainCards.map(cardText).join(' ')}</strong>.
+          <span>
+            Actual <strong className={toneOf(net) ?? ''}>{bbSigned(net)}</strong>
+          </span>
+          <span className="muted">
+            {players[villain]} held <strong>{villainCards.map(cardText).join(' ')}</strong>
+          </span>
         </p>
         {log.length > 0 ? (
-          <div className="table-scroll">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Street</th>
-                  <th>You</th>
-                  <th>Grade</th>
-                  <th>Solution with your hand</th>
-                </tr>
-              </thead>
-              <tbody>
-                {log.map((d, i) => (
-                  <tr key={i}>
-                    <td>{d.street[0].toUpperCase() + d.street.slice(1)}</td>
-                    <td>{d.label}</td>
-                    <td className={GRADE_INFO[d.graded.grade].tone === 'good' ? 'good' : GRADE_INFO[d.graded.grade].tone === 'bad' ? 'bad' : 'warn'}>
-                      {GRADE_INFO[d.graded.grade].label} · {d.graded.evLoss !== undefined ? `−${d.graded.evLoss.toFixed(2)}bb` : pct(d.graded.freq)}
-                    </td>
-                    <td>
-                      {d.best} {pct(Math.max(...d.graded.mix))}
-                    </td>
+          <>
+            <div className="table-scroll">
+              <table className="data hand-log">
+                <thead>
+                  <tr>
+                    <th>Decision</th>
+                    <th>You</th>
+                    <th>Best</th>
+                    <th>Grade</th>
+                    <th>EV lost</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {log.map((d, i) => {
+                    const tone = GRADE_INFO[d.graded.grade].tone
+                    const board = d.p.st.board
+                    return (
+                      <tr key={i} className="clickable" tabIndex={0} onClick={() => onOpen(i)} onKeyDown={(e) => e.key === 'Enter' && onOpen(i)}>
+                        <td>
+                          <span className="hl-street">{d.p.st.street[0].toUpperCase() + d.p.st.street.slice(1)}</span>{' '}
+                          <span className="muted small">
+                            {board.slice(3).length ? board.slice(3).map(cardText).join(' ') + ' · ' : ''}pot {fmtChips(d.p.st.pot + d.p.st.invested[0] + d.p.st.invested[1])}
+                          </span>
+                        </td>
+                        <td>{d.label}</td>
+                        <td>{d.best}</td>
+                        <td className={tone === 'good' ? 'good' : tone === 'bad' ? 'bad' : 'warn'}>{GRADE_INFO[d.graded.grade].label}</td>
+                        <td className="num">{d.graded.evLoss !== undefined ? `${d.graded.evLoss.toFixed(2)}bb` : pct(d.graded.freq)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="muted small" style={{ margin: '6px 0 0' }}>
+              Open any decision for its full feedback. Where a flop has no EVs, the last column shows how often the solution takes your action.
+            </p>
+          </>
         ) : (
           <p className="muted small">You had no decision to make: the hand ended before your turn.</p>
         )}
-        <div className="btn-row" style={{ marginTop: 10 }}>
-          <button className="btn btn-primary" autoFocus onClick={onNext}>
-            Next hand
-          </button>
-          <a className="btn btn-ghost" href={link}>
-            Replay in the solver
-          </a>
-        </div>
       </div>
     </Panel>
   )

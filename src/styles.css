@@ -2335,3 +2335,574 @@ tr.sel td {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- Practice hub ---------- */
+
+.practice-head {
+  margin-bottom: 18px;
+}
+.practice-head p {
+  margin: 4px 0 0;
+}
+.back-link {
+  display: inline-block;
+  margin-bottom: 6px;
+  color: var(--muted);
+}
+.drill-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.drill-card {
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px 13px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  position: relative;
+  transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+.drill-card:hover {
+  border-color: var(--faint);
+}
+.drill-card.on {
+  border-color: var(--accent);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.drill-kind {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.drill-card.on .drill-kind {
+  color: var(--accent);
+}
+.drill-name {
+  font-weight: 700;
+  font-size: 1.05rem;
+  line-height: 1.25;
+}
+.drill-line {
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.4;
+  flex: 1;
+}
+.drill-stat {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.drill-stat.none {
+  color: var(--faint);
+}
+.drill-options {
+  margin-top: 14px;
+  padding: 6px 20px 18px;
+}
+.preset-note {
+  margin: 12px 0 2px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--muted);
+}
+.opt-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  align-items: start;
+}
+.opt-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding-top: 5px;
+}
+.opt-body {
+  min-width: 0;
+}
+.opt-hint {
+  margin: 6px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.chip-set {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.check {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.9rem;
+  cursor: pointer;
+  padding-top: 4px;
+}
+.check input {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.spot-groups {
+  display: grid;
+  gap: 14px;
+}
+.spot-groups .chip {
+  font-size: 0.84rem;
+  padding: 4px 11px;
+}
+.spot-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 0.8rem;
+}
+.spot-group-name {
+  font-weight: 700;
+  color: var(--text);
+}
+.spot-group-count {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.link-btn {
+  font: inherit;
+  font-size: 0.8rem;
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.start-row {
+  display: flex;
+  align-items: center;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  /* Stays in view at the bottom of the screen while the options run past it. */
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  margin: 0 -20px -18px;
+  padding: 14px 20px;
+  background: var(--surface);
+  border-radius: 0 0 var(--radius) var(--radius);
+  box-shadow: 0 -1px 0 var(--border);
+}
+.opt-row:has(+ .start-row) {
+  border-bottom: 0;
+}
+.btn-start {
+  padding: 10px 26px;
+  font-size: 1rem;
+}
+.practice-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin-top: 16px;
+  padding: 0 4px;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+.practice-links a::after {
+  content: ' →';
+  color: var(--faint);
+}
+.drill-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  margin: -12px 0 14px;
+}
+.drill-bar .btn {
+  margin-left: -10px;
+}
+.drill-bar-name {
+  font-weight: 700;
+}
+.drill-bar-meta {
+  flex: 1 1 200px;
+}
+@media (max-width: 960px) {
+  .drill-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .drill-cards {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  /* Compact cards: name and stat on one line; the description only on the selected card. */
+  .drill-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 10px 14px;
+  }
+  .drill-kind {
+    display: none;
+  }
+  .drill-name {
+    font-size: 1rem;
+  }
+  .drill-line {
+    grid-column: 1 / -1;
+    display: none;
+  }
+  .drill-card.on .drill-line {
+    display: block;
+  }
+  .drill-stat {
+    grid-row: 1;
+    grid-column: 2;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    font-size: 0.75rem;
+    text-align: right;
+  }
+  .drill-options {
+    padding: 2px 14px 14px;
+  }
+  .start-keys {
+    display: none;
+  }
+  .start-row {
+    margin: 0 -14px -14px;
+    padding: 12px 14px;
+    box-shadow: 0 -6px 12px -8px rgba(0, 0, 0, 0.25);
+  }
+  .opt-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    padding: 12px 0;
+  }
+  .opt-label {
+    padding-top: 0;
+  }
+  .drill-bar {
+    margin-top: -16px;
+  }
+}
+
+/* ---------- Drill: action bar and the primary button ---------- */
+
+.act-bar {
+  margin-top: 14px;
+  justify-content: center;
+}
+.act-wait {
+  margin: 14px 0 0;
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.next-bar {
+  margin-top: 14px;
+  min-height: 42px;
+}
+.next-bar-inner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  align-items: center;
+}
+.next-bar-inner .btn-primary {
+  min-width: 180px;
+}
+.stats-note {
+  margin: 6px 0 12px;
+}
+.stats + .panel,
+.stats + .q-feedback {
+  margin-top: 12px;
+}
+@media (max-width: 640px) {
+  /* Pinned to the bottom of the screen; the bar's place in the page keeps its height. */
+  .next-bar-inner {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    flex-wrap: nowrap;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+    background: color-mix(in srgb, var(--surface) 94%, transparent);
+    backdrop-filter: blur(6px);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.18);
+  }
+  .next-bar-inner .btn-primary {
+    flex: 1;
+    min-width: 0;
+    padding: 11px 14px;
+  }
+  .page:has(.next-bar) {
+    padding-bottom: 120px;
+  }
+}
+.hand-over {
+  margin-top: 14px;
+}
+.hand-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 6px 0 10px;
+}
+.hand-result strong {
+  font-variant-numeric: tabular-nums;
+}
+table.data.hand-log td,
+table.data.hand-log th {
+  text-align: left;
+}
+table.data.hand-log td.num,
+table.data.hand-log th:last-child {
+  text-align: right;
+}
+table.data tr.clickable {
+  cursor: pointer;
+}
+table.data tr.clickable:hover td,
+table.data tr.clickable:focus-visible td {
+  background: var(--accent-soft);
+}
+.hl-street {
+  font-weight: 600;
+}
+
+/* ---------- Weak spots ---------- */
+
+.weak-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.weak-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 32px;
+}
+.weak-figure-value {
+  font-size: 1.45rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+.weak-figure-label {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.weak-block {
+  margin-top: 28px;
+}
+.weak-block-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+.weak-list {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.weak-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px 150px;
+  gap: 6px 18px;
+  align-items: center;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.weak-row:first-child {
+  border-top: 0;
+}
+.weak-row.few .weak-name,
+.weak-row.few .weak-num strong {
+  color: var(--muted);
+}
+.weak-name {
+  font-weight: 650;
+  line-height: 1.3;
+}
+.weak-few {
+  color: var(--faint);
+  font-style: italic;
+}
+.weak-legend {
+  margin: 10px 2px 0;
+}
+.weak-bar {
+  height: 5px;
+  margin: 7px 0 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.weak-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--bad);
+  opacity: 0.85;
+}
+.weak-row.few .weak-bar > span {
+  background: var(--faint);
+}
+.weak-detail {
+  font-size: 0.84rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.weak-num {
+  display: flex;
+  flex-direction: column;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.weak-num strong {
+  font-size: 1.05rem;
+}
+.weak-num span {
+  font-size: 0.76rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.weak-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-start;
+  grid-column: 3;
+}
+.weak-actions .btn {
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .weak-summary {
+    padding: 12px 14px;
+  }
+  .weak-figures {
+    gap: 8px 22px;
+  }
+  .weak-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 14px;
+  }
+  .weak-main {
+    grid-column: 1 / -1;
+  }
+  .weak-num {
+    text-align: left;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 6px;
+  }
+  .weak-num span + span::before {
+    content: '· ';
+  }
+  .weak-actions {
+    grid-column: 2;
+    justify-content: flex-end;
+  }
+}
+@media (max-width: 640px) {
+  .practice .stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .practice .stats:has(> :nth-child(4):last-child) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .practice .stat {
+    padding: 7px 9px;
+  }
+  .practice .stat-label {
+    font-size: 0.7rem;
+    line-height: 1.3;
+  }
+  .practice .stat-value {
+    font-size: 1.05rem;
+  }
+}
+@media (max-width: 640px) {
+  /* The hand summary's decisions as stacked rows: street and grade, then your action and the best. */
+  table.data.hand-log thead {
+    display: none;
+  }
+  table.data.hand-log tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 10px;
+    padding: 8px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  table.data.hand-log td {
+    border: 0;
+    padding: 1px 0;
+    text-align: left;
+  }
+  table.data.hand-log td:nth-child(1),
+  table.data.hand-log td:nth-child(2),
+  table.data.hand-log td:nth-child(3) {
+    grid-column: 1;
+  }
+  table.data.hand-log td:nth-child(4) {
+    grid-column: 2;
+    grid-row: 1;
+    text-align: right;
+    font-weight: 600;
+  }
+  table.data.hand-log td:nth-child(5) {
+    grid-column: 2;
+    grid-row: 2;
+    text-align: right;
+  }
+  table.data.hand-log td:nth-child(2)::before {
+    content: 'You: ';
+    color: var(--muted);
+  }
+  table.data.hand-log td:nth-child(3)::before {
+    content: 'Best: ';
+    color: var(--muted);
+  }
+}

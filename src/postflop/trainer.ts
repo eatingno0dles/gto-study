@@ -711,3 +711,29 @@ export function handOutcome(f: PfFile, st: PfState, hands: [number, number]): Ha
     made: [showdownName(a), showdownName(b)],
   }
 }
+
+// ---------- What a hand was worth ----------
+
+export interface HandDecisionEv {
+  /** The EV of the best action at this decision (bb), when the node has EVs. */
+  bestEv?: number
+  /** EV given up against the best action (bb), when the node has EVs. */
+  evLoss?: number
+  /** Chips hero had put in before this decision, preflop included (bb). */
+  investedBefore: number
+}
+
+/**
+ * What hero's play in one hand was worth on average, in bb, with the luck of the cards removed:
+ * the solver's EV of hero's exact hand at the first decision (its best action), minus the EV given
+ * up at each decision, minus what hero had already put in before that first decision (the library's
+ * EVs count only chips from the decision on, so this makes it comparable with the actual result,
+ * which counts the preflop chips). Decisions without EVs add no loss; null when the first decision
+ * has no EVs (or there was none).
+ */
+export function evResult(decisions: readonly HandDecisionEv[]): number | null {
+  const first = decisions[0]
+  if (!first || first.bestEv === undefined) return null
+  const lost = decisions.reduce((s, d) => s + (d.evLoss ?? 0), 0)
+  return first.bestEv - lost - first.investedBefore
+}

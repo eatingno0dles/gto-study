@@ -1,19 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { PreflopSetup } from '../practice/setup'
 import { pick } from '../poker/cards'
 import { HAND_CLASSES, classCombos } from '../poker/range'
-import { Segmented, Stat } from '../ui/controls'
+import { NextBar, Stat } from '../ui/controls'
 import { Panel } from '../ui/lesson'
 import {
-  SOLUTIONS,
   actionColours,
   actionLabel,
   actionVerb,
   fmtBb,
-  loadSolution,
   rangeAt,
   stepsOf,
   type PreflopSolution,
-  type SpotType,
 } from './data'
 import { explain } from './explain'
 import { PreflopTable } from './PreflopTable'
@@ -30,31 +28,10 @@ import {
   pickSpot,
   type Graded,
   type Spot,
-  type SpotRecord,
 } from './trainer'
-
-// ---------- Saved results (this browser only) ----------
-
-const KEY = 'gto-study/preflop-trainer/v1'
-type Records = Record<string, Record<string, SpotRecord>>
-
-function loadRecords(): Records {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Records
-  } catch {
-    return {}
-  }
-}
-function saveRecords(r: Records) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(r))
-  } catch {
-    // Unavailable storage: results last for this visit only.
-  }
-}
+import { drillSpots, loadRecords, saveRecords, usePreflopSolution, type Records } from './drill'
 
 const RECENT = 20
-const TYPES: SpotType[] = ['open', 'vsOpen', 'vs3bet', 'vs4bet']
 
 interface Question {
   spot: Spot
@@ -69,56 +46,40 @@ interface Answer {
   graded: Graded
 }
 
-export function PreflopTrainer() {
-  const [solutionId, setSolutionId] = useState(SOLUTIONS[0].id)
-  const [state, setState] = useState<{ id: string; data?: PreflopSolution; error?: string } | null>(null)
-
-  useEffect(() => {
-    let live = true
-    loadSolution(solutionId).then(
-      (data) => live && setState({ id: solutionId, data }),
-      (e: Error) => live && setState({ id: solutionId, error: e.message }),
+/** Loading, or why the solution cannot be used; null once it is ready. */
+export function SolutionStatus({ state }: { state: ReturnType<typeof usePreflopSolution> }) {
+  if (!state) return <p className="muted">Loading…</p>
+  if (state.error === 'not-generated')
+    return (
+      <Panel title="Waiting for solved ranges" tag={<span className="tag tag-warn">In progress</span>}>
+        <p style={{ margin: 0 }}>
+          The preflop trainer drills you on solved ranges, which are being generated now. It opens here as soon as the file is
+          published.
+        </p>
+      </Panel>
     )
-    return () => {
-      live = false
-    }
-  }, [solutionId])
-
-  return (
-    <div className="stack" style={{ gap: 14 }}>
-      <Segmented
-        label="Solution"
-        value={solutionId}
-        onChange={setSolutionId}
-        options={SOLUTIONS.map((s) => ({ value: s.id, label: s.label }))}
-      />
-      {!state || state.id !== solutionId ? (
-        <p className="muted">Loading…</p>
-      ) : state.error === 'not-generated' ? (
-        <Panel title="Waiting for solved ranges" tag={<span className="tag tag-warn">In progress</span>}>
-          <p style={{ margin: 0 }}>
-            The preflop trainer drills you on solved ranges, which are being generated now. It opens here as soon as the
-            file is published.
-          </p>
-        </Panel>
-      ) : state.error ? (
-        <Panel title="This solution could not be loaded">
-          <p className="bad" style={{ margin: 0 }}>
-            {state.error}
-          </p>
-        </Panel>
-      ) : (
-        <Trainer key={solutionId} sol={state.data!} />
-      )}
-    </div>
-  )
+  if (state.error)
+    return (
+      <Panel title="This solution could not be loaded">
+        <p className="bad" style={{ margin: 0 }}>
+          {state.error}
+        </p>
+      </Panel>
+    )
+  return null
 }
 
-function Trainer({ sol }: { sol: PreflopSolution }) {
+/** The running preflop drill (the Practice hub shows its settings). */
+export function PreflopDrill({ setup }: { setup: PreflopSetup }) {
+  const state = usePreflopSolution(setup.solution)
+  if (!state?.data) return <SolutionStatus state={state} />
+  return <Trainer key={setup.solution} sol={state.data} setup={setup} />
+}
+
+function Trainer({ sol, setup }: { sol: PreflopSolution; setup: PreflopSetup }) {
   const allSpots = useMemo(() => listSpots(sol), [sol])
-  const [types, setTypes] = useState<SpotType[]>(['open', 'vsOpen'])
-  const [heroes, setHeroes] = useState<string[]>([])
-  const [skipObvious, setSkipObvious] = useState(true)
+  const spots = useMemo(() => drillSpots(allSpots, setup), [allSpots, setup])
+  const skipObvious = setup.skipObvious
   const [records, setRecords] = useState<Records>(loadRecords)
   const [q, setQ] = useState<Question | null>(null)
   const [answer, setAnswer] = useState<Answer | null>(null)
@@ -126,7 +87,7 @@ function Trainer({ sol }: { sol: PreflopSolution }) {
   const [count, setCount] = useState(0)
   const [session, setSession] = useState({ n: 0, good: 0, misses: 0, evLoss: 0, evN: 0 })
 
-  const spots = allSpots.filter((s) => types.includes(s.type) && (heroes.length === 0 || heroes.includes(s.hero)))
+  const [empty, setEmpty] = useState(false)
   const solRecords = useMemo(() => records[sol.id] ?? {}, [records, sol.id])
 
   const next = useCallback(() => {
@@ -142,6 +103,7 @@ function Trainer({ sol }: { sol: PreflopSolution }) {
     }
     if (!spots.length) {
       setQ(null)
+      setEmpty(true)
       return
     }
     for (let tries = 0; tries < 20; tries++) {
@@ -153,6 +115,7 @@ function Trainer({ sol }: { sol: PreflopSolution }) {
       return
     }
     setQ(null)
+    setEmpty(true)
   }, [count, queue, spots, solRecords, sol, skipObvious])
 
   const answerWith = useCallback(
@@ -201,64 +164,22 @@ function Trainer({ sol }: { sol: PreflopSolution }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [q, answer, sol, answerWith, next])
 
-  const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
-  const heroOptions = [...new Set(allSpots.filter((s) => types.includes(s.type)).map((s) => s.hero))]
+  // The first hand is dealt as soon as the drill opens.
+  const dealt = useRef(false)
+  useEffect(() => {
+    if (dealt.current) return
+    dealt.current = true
+    next()
+  }, [next])
 
-  if (!q) {
-    return (
-      <>
-        <Panel title="Set up a drill">
-          <div className="stack">
-            <div>
-              <div className="muted small" style={{ marginBottom: 4 }}>
-                Spots
-              </div>
-              <div className="btn-row">
-                {TYPES.map((t) => (
-                  <button
-                    key={t}
-                    className={`chip${types.includes(t) ? ' on' : ''}`}
-                    aria-pressed={types.includes(t)}
-                    onClick={() => setTypes(toggle(types, t))}
-                  >
-                    {SPOT_LABEL[t]}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <div className="muted small" style={{ marginBottom: 4 }}>
-                Your position (none selected = all)
-              </div>
-              <div className="btn-row">
-                {heroOptions.map((p) => (
-                  <button
-                    key={p}
-                    className={`chip${heroes.includes(p) ? ' on' : ''}`}
-                    aria-pressed={heroes.includes(p)}
-                    onClick={() => setHeroes(toggle(heroes, p))}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <label className="btn-row small" style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={skipObvious} onChange={(e) => setSkipObvious(e.target.checked)} />
-              <span>Skip obvious folds (hands that fold and are surrounded by folds on the grid)</span>
-            </label>
-            <div className="btn-row">
-              <button className="btn btn-primary" disabled={!spots.length} onClick={next}>
-                Start · {spots.length} spot{spots.length === 1 ? '' : 's'}
-              </button>
-              <span className="muted small">Keys: 1–4 to answer, Space for the next hand.</span>
-            </div>
-          </div>
-        </Panel>
-        <SpotTable sol={sol} spots={allSpots} records={solRecords} />
-      </>
+  if (!q)
+    return empty ? (
+      <Panel title="No hands to deal">
+        <p style={{ margin: 0 }}>No spot in this solution matches these settings. Change the drill and pick more spots or positions.</p>
+      </Panel>
+    ) : (
+      <p className="muted">Dealing…</p>
     )
-  }
 
   const node = sol.nodes[q.spot.key]
   const steps = stepsOf(sol, q.spot.key)
@@ -304,38 +225,32 @@ function Trainer({ sol }: { sol: PreflopSolution }) {
           </span>
         </p>
 
-        <div className="btn-row" style={{ marginTop: 14 }}>
-          {node.actions.map((a, i) => {
-            const chosen = answer?.action === i
-            const freq = node.strategy[q.hand][i]
-            return (
-              <button
-                key={a.id}
-                className={`btn act-btn${chosen ? ' chosen' : ''}`}
-                style={{ borderColor: colours[i] }}
-                disabled={!!answer}
-                onClick={() => answerWith(i)}
-              >
+        {answer ? (
+          <NextBar>
+            <button className="btn btn-primary" autoFocus onClick={next}>
+              Next hand
+            </button>
+            <a className="btn btn-ghost" href={`#/solver?${new URLSearchParams({ s: sol.id, l: q.spot.key }).toString()}`}>
+              Open in solver
+            </a>
+          </NextBar>
+        ) : (
+          <div className="btn-row act-bar">
+            {node.actions.map((a, i) => (
+              <button key={a.id} className="btn act-btn" style={{ borderColor: colours[i] }} onClick={() => answerWith(i)}>
                 <span className="q-key">{i + 1}</span> {actionLabel(a, node)}
-                {answer && <span className="num muted"> · {Math.round(freq * 100)}%</span>}
               </button>
-            )
-          })}
-        </div>
+            ))}
+          </div>
+        )}
 
-        {answer && <Feedback sol={sol} q={q} answer={answer} onNext={next} />}
+        {answer && <Feedback sol={sol} q={q} answer={answer} />}
       </Panel>
-
-      <div className="btn-row">
-        <button className="btn btn-ghost btn-sm" onClick={() => setQ(null)}>
-          ← Change drill
-        </button>
-      </div>
     </>
   )
 }
 
-function Feedback({ sol, q, answer, onNext }: { sol: PreflopSolution; q: Question; answer: Answer; onNext: () => void }) {
+function Feedback({ sol, q, answer }: { sol: PreflopSolution; q: Question; answer: Answer }) {
   const node = sol.nodes[q.spot.key]
   const g = answer.graded
   const info = GRADE_INFO[g.grade]
@@ -344,7 +259,6 @@ function Feedback({ sol, q, answer, onNext }: { sol: PreflopSolution; q: Questio
   const reach = rangeAt(sol, q.spot.key, node.actor)
   const order = node.actions.map((_, i) => i).reverse()
   const bestIdx = row.indexOf(Math.max(...row))
-  const solverLink = `#/solver?${new URLSearchParams({ s: sol.id, l: q.spot.key }).toString()}`
 
   return (
     <div className={`q-feedback ${info.tone === 'good' ? 'ok' : 'no'}`} style={{ marginTop: 14 }}>
@@ -357,7 +271,7 @@ function Feedback({ sol, q, answer, onNext }: { sol: PreflopSolution; q: Questio
         </span>
       </div>
       <p style={{ margin: '6px 0 10px' }}>
-        With {HAND_CLASSES[q.hand].name} here the solution plays{' '}
+        You chose <strong>{actionLabel(node.actions[answer.action], node).toLowerCase()}</strong>. With {HAND_CLASSES[q.hand].name} here the solution plays{' '}
         {node.actions
           .map((a, i) => ({ a, f: row[i] }))
           .filter((x) => x.f > 0.005)
@@ -384,14 +298,6 @@ function Feedback({ sol, q, answer, onNext }: { sol: PreflopSolution; q: Questio
               : 'This solution has no per-action EVs, so answers are graded by how often the solution takes the action: its most frequent action is best, 20% or more is correct, 3% or more an inaccuracy, less is wrong.'}
           </p>
           {isMiss(g.grade) && !q.review && <p style={{ margin: 0 }}>This hand will come back in a few questions.</p>}
-          <div className="btn-row">
-            <button className="btn btn-primary" autoFocus onClick={onNext}>
-              Next hand
-            </button>
-            <a className="btn btn-ghost" href={solverLink}>
-              Open in solver
-            </a>
-          </div>
         </div>
       </div>
     </div>
@@ -442,45 +348,5 @@ function Why({ sol, q, chosen }: { sol: PreflopSolution; q: Question; chosen: nu
         </p>
       )}
     </div>
-  )
-}
-
-function SpotTable({ sol, spots, records }: { sol: PreflopSolution; spots: Spot[]; records: Record<string, SpotRecord> }) {
-  const rows = spots
-    .map((s) => ({ s, r: records[s.key] }))
-    .filter((x) => x.r && x.r.recent.length > 0)
-    .map((x) => ({ ...x, acc: x.r!.recent.filter((v) => v === 1).length / x.r!.recent.length }))
-    .sort((a, b) => a.acc - b.acc)
-  if (!rows.length) return null
-  return (
-    <Panel title="Your spots, weakest first" tag={<span className="tag">Last {RECENT} answers per spot</span>}>
-      <div className="table-scroll">
-        <table className="data">
-          <thead>
-            <tr>
-              <th>Spot</th>
-              <th>Answers</th>
-              <th>Without a miss</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.slice(0, 12).map(({ s, r, acc }) => (
-              <tr key={s.key}>
-                <td>{describeSpot(s)}</td>
-                <td>{r!.recent.length}</td>
-                <td className={acc < 0.7 ? 'bad' : acc < 0.9 ? 'warn' : 'good'}>{Math.round(acc * 100)}%</td>
-                <td>
-                  <a href={`#/solver?${new URLSearchParams({ s: sol.id, l: s.key }).toString()}`}>Study</a>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="muted small" style={{ marginBottom: 0 }}>
-        Spots with more misses come up more often in drills.
-      </p>
-    </Panel>
   )
 }

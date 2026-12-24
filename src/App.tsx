@@ -9,6 +9,7 @@ import { Settings } from './pages/Settings'
 import { Solver } from './pages/Solver'
 import { BuildPage } from './postflop/SpotBuilder'
 import { StudyIndex } from './pages/StudyIndex'
+import { WeakSpots } from './pages/WeakSpots'
 
 const NAV = [
   { to: '/', label: 'Home' },
@@ -41,7 +42,8 @@ export default function App() {
   else if (route === '/study') page = <StudyIndex />
   else if (route === '/study/review') page = <Review />
   else if (route.startsWith('/study/')) page = <ModulePage id={route.slice('/study/'.length)} />
-  else if (route === '/practice') page = <Practice />
+  else if (route === '/practice' || route.startsWith('/practice?')) page = <Practice />
+  else if (route === '/practice/weak-spots') page = <WeakSpots />
   else if (route === '/solver' || route.startsWith('/solver?')) page = <Solver />
   else if (route === '/solver/build' || route.startsWith('/solver/build?')) page = <BuildPage />
   else if (route === '/settings') page = <Settings />

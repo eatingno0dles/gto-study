@@ -8,7 +8,8 @@ import { Cards } from '../ui/cards'
 import { Panel } from '../ui/lesson'
 import { comboEquitiesAsync } from './comboEquityClient'
 import { hasEv, loadFlopEv, loadTurnEv } from './ev'
-import { CHIPS_PER_BB, type PfDecision, type PfFile } from './format'
+import { logDecision } from './decisionLog'
+import { CHIPS_PER_BB, handCards, type PfDecision, type PfFile } from './format'
 import { actionLabel, advance, fmtChips, initialState, lineTokens, pfColours, type PfState } from './game'
 import { loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
@@ -107,6 +108,8 @@ interface Dealt extends Picked {
   /** Settings for this hand (changes apply from the next hand). */
   feedback: FeedbackMode
   paint: boolean
+  /** When the hand was dealt: the decision log's hand key. */
+  key: number
 }
 
 interface Answer {
@@ -178,7 +181,7 @@ const streetName = (s: WStreet) => s[0].toUpperCase() + s.slice(1)
 const fmtN = (x: number) => Math.round(x).toLocaleString('en-US')
 const zeros = () => new Array(169).fill(0)
 
-export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('oop' | 'ip')[]; onExit: () => void }) {
+export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('oop' | 'ip')[]; onExit?: () => void }) {
   const progress = useWalkProgress()
   const [dealt, setDealt] = useState<Dealt | null>(null)
   const [items, setItems] = useState<Item[]>([])
@@ -245,7 +248,7 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
       }
       const pre: PreflopInput = { sol: p.sol, line: p.index.spot.line, spot: p.spot, eq: await preflopEquity() }
       const settings = walkProgress()
-      const d: Dealt = { ...p, h, pre, include: includeMask(h), feedback: settings.feedback, paint: settings.rangeInput === 'paint' }
+      const d: Dealt = { ...p, h, pre, include: includeMask(h), feedback: settings.feedback, paint: settings.rangeInput === 'paint', key: Date.now() }
       memo.current = newMemo()
       const pol = currentPolicy(d.paint)
       const pf = preflopItems(h, pre, pol, memo.current)
@@ -348,6 +351,7 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
     setDecisions((d) => ({ ...d, [at]: { action, review, sign: null } }))
     const g = review.graded
     recordDecision({ s: spot.street, l: g.evLoss ?? null, p: spot.potNow / CHIPS_PER_BB }, againstPrice(spot, action, g))
+    logDecision('walk', { spot: dealt.spot, st: spot.st, hero: dealt.hero, heroCards: handCards(dealt.f, dealt.hero, dealt.h.hands[dealt.hero]), action, graded: g, hand: dealt.key })
     setSession((s) => ({ ...s, decisions: s.decisions + (g.evLoss !== undefined ? 1 : 0), lost: s.lost + (g.evLoss ?? 0) }))
     if (end) {
       // Locked in: the hand moves on with no feedback.
@@ -521,11 +525,13 @@ export function WorkItOut({ spots, seats, onExit }: { spots: string[]; seats: ('
           {busy}
         </p>
       )}
-      <div className="btn-row" style={{ marginTop: 14 }}>
-        <button className="btn btn-ghost btn-sm" onClick={onExit}>
-          ← Change drill
-        </button>
-      </div>
+      {onExit && (
+        <div className="btn-row" style={{ marginTop: 14 }}>
+          <button className="btn btn-ghost btn-sm" onClick={onExit}>
+            ← Change drill
+          </button>
+        </div>
+      )}
     </div>
   )
 }

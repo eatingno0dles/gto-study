@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { resetProgress, updateSettings, useProgress, type Theme } from '../lib/progress'
 import { resetReview } from '../lib/reviewStore'
+import { clearDecisionLog, useDecisionLog } from '../postflop/decisionLog'
 import { Cards } from '../ui/cards'
 import { Segmented } from '../ui/controls'
 import { Panel } from '../ui/lesson'
@@ -9,6 +10,7 @@ export function Settings() {
   const { settings, modules } = useProgress()
   const [confirming, setConfirming] = useState(false)
   const attempts = Object.values(modules).reduce((n, m) => n + m.attempts.length, 0)
+  const logged = useDecisionLog().length
 
   return (
     <div className="page page-narrow">
@@ -62,13 +64,16 @@ export function Settings() {
           <div className="btn-row">
             {confirming ? (
               <>
-                <span>Delete {attempts} recorded quiz attempts and the review schedule?</span>
+                <span>
+                  Delete {attempts} recorded quiz attempts, the review schedule and {logged} logged postflop decisions?
+                </span>
                 <button
                   className="btn"
                   style={{ borderColor: 'var(--bad)', color: 'var(--bad)' }}
                   onClick={() => {
                     resetProgress()
                     resetReview()
+                    clearDecisionLog()
                     setConfirming(false)
                   }}
                 >
@@ -79,8 +84,8 @@ export function Settings() {
                 </button>
               </>
             ) : (
-              <button className="btn" disabled={attempts === 0} onClick={() => setConfirming(true)}>
-                Reset course progress
+              <button className="btn" disabled={attempts === 0 && logged === 0} onClick={() => setConfirming(true)}>
+                Reset progress
               </button>
             )}
           </div>

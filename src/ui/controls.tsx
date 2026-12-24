@@ -76,3 +76,16 @@ export function Stat({
     </div>
   )
 }
+
+/**
+ * Where a drill's primary button sits once you have acted (Next hand, Continue the hand): in the
+ * place of the action buttons, under the table and above the feedback. On a phone it is pinned to
+ * the bottom of the screen, so it is reachable without scrolling.
+ */
+export function NextBar({ children }: { children: ReactNode }) {
+  return (
+    <div className="next-bar" data-testid="next-bar">
+      <div className="next-bar-inner">{children}</div>
+    </div>
+  )
+}

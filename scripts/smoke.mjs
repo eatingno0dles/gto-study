@@ -213,6 +213,10 @@ for (const id of ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm
   await page.screenshot({ path: `${OUT}/review.png`, fullPage: true })
 }
 
+// Weak spots before any postflop drill: the empty state.
+await page.goto(`${BASE}#/practice/weak-spots`)
+note(await page.getByText(/Nothing here yet/).isVisible(), 'weak spots: empty state before any postflop decision')
+
 // Solver and trainer: either the solved ranges load, or the page says they are not generated yet.
 for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has-text("Start ·")']]) {
   await page.goto(`${BASE}${route}`)
@@ -221,6 +225,53 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
     page.getByText(/Not generated yet|Waiting for solved ranges/).waitFor().then(() => 'pending'),
   ])
   note(true, `${route}: renders (${state === 'data' ? 'solved ranges loaded' : 'ranges not published yet'})`)
+}
+
+/** The primary button (Next hand, Continue) sits directly under the table and above the feedback. */
+async function barUnderTable(pg, tag) {
+  const g = await pg.evaluate(() => {
+    const t = [...document.querySelectorAll('.ftable')].pop()?.getBoundingClientRect()
+    const story = [...document.querySelectorAll('.trainer-story')].pop()?.getBoundingClientRect()
+    const bar = document.querySelector('[data-testid=next-bar]')?.getBoundingClientRect()
+    const fb = document.querySelector('.q-feedback')?.getBoundingClientRect()
+    return t && bar ? { gap: bar.top - t.bottom, afterStory: !story || bar.top >= story.bottom - 1, aboveFeedback: !fb || bar.bottom <= fb.top + 1 } : null
+  })
+  note(!!g && g.gap >= 0 && g.gap < 160 && g.afterStory && g.aboveFeedback, `${tag}: the primary button sits directly under the table, above the feedback (${JSON.stringify(g)})`)
+}
+
+/** Back to the hub's menu (leaving and coming back resets a running drill). */
+async function toHub(pg) {
+  await pg.goto(`${BASE}#/`)
+  await pg.locator('.hero').waitFor()
+  await pg.goto(`${BASE}#/practice`)
+  await pg.getByRole('radiogroup', { name: 'Drill' }).waitFor()
+}
+
+// Practice hub: one menu with four drills; the preflop drill runs on its own, and the old
+// "weakest first" table is gone.
+{
+  await toHub(page)
+  note((await page.locator('.drill-card').count()) === 4, 'practice hub: four drill cards')
+  note((await page.getByText(/weakest first/i).count()) === 0, 'practice hub: no "weakest first" table')
+  await page.getByRole('radio', { name: /Preflop ranges/ }).click()
+  const start = page.getByRole('button', { name: /^Start · \d+ spots?$/ })
+  if (await start.isVisible().catch(() => false)) {
+    await start.click()
+    await page.locator('.act-bar .act-btn').first().waitFor()
+    note((await page.locator('.drill-cards').count()) === 0, 'preflop drill: the menu is not on the page while it runs')
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press('1')
+      await page.locator('.q-verdict').waitFor()
+      if (i === 0) await barUnderTable(page, 'preflop drill')
+      await page.keyboard.press('Space')
+      await page.locator('.act-bar .act-btn').first().waitFor()
+    }
+    note(true, 'preflop drill: three hands answered with the keyboard')
+    await page.getByRole('button', { name: '← Change drill' }).click()
+    await page.getByRole('radiogroup', { name: 'Drill' }).waitFor()
+    note((await page.getByText(/weakest first/i).count()) === 0 && (await page.getByText(/Your spots/).count()) === 0, 'preflop drill: no "weakest first" table after answering')
+    note(/spots? practised/.test(await page.locator('.drill-card', { hasText: 'Preflop ranges' }).innerText()), 'practice hub: the preflop card shows saved progress')
+  } else note(true, 'preflop drill: solved ranges not published, skipped')
 }
 
 // Postflop browser: load a flop from the R2 library, take one action and deal a turn card.
@@ -299,10 +350,10 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
 
 // Postflop trainer: deal two hands, answer each, and check that a new hand is dealt.
 {
-  await page.goto(`${BASE}#/practice`)
-  const setup = page.locator('.panel', { hasText: 'Set up a postflop drill' })
-  await setup.getByRole('button', { name: 'Turn' }).click()
-  await setup.getByRole('button', { name: 'Start' }).click()
+  await toHub(page)
+  await page.getByRole('radio', { name: /Single decisions/ }).click()
+  await page.getByRole('button', { name: 'Turn', exact: true }).click()
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
   const dealt = await Promise.race([
     page.locator('.pf-table .fseat.hero').waitFor({ timeout: 45000 }).then(() => true),
     page.getByText('Could not deal a hand').waitFor({ timeout: 45000 }).then(() => false),
@@ -313,62 +364,102 @@ for (const [route, ready] of [['#/solver', '.sgrid'], ['#/practice', 'button:has
     await page.keyboard.press('1')
     await page.locator('.q-verdict').waitFor()
     note((await page.locator('.why li').count()) >= 4, 'postflop trainer: an answer is graded with reasons')
+    await barUnderTable(page, 'postflop single decision')
     await page.keyboard.press('Space')
     await page.waitForFunction((prev) => !document.querySelector('.q-verdict') && [...document.querySelectorAll('.trainer-story')].pop()?.textContent !== prev, first, { timeout: 45000 })
     note(true, 'postflop trainer: the next hand is dealt')
   }
 }
 
-// Postflop trainer, full hands: play one hand to the end, taking non-fold actions.
-{
-  // Leave and come back so the trainer starts from its setup again.
-  await page.goto(`${BASE}#/`)
-  await page.locator('.hero').waitFor()
-  await page.goto(`${BASE}#/practice`)
-  const setup = page.locator('.panel', { hasText: 'Set up a postflop drill' })
-  await setup.getByRole('button', { name: 'Play full hands' }).click()
-  await setup.getByRole('button', { name: 'Start' }).click()
+// Postflop trainer, full hands: play one hand to the end, taking non-fold actions; with feedback
+// after each decision, then at the end of the hand (nothing shown while it is played).
+async function fullHand(pg, feedback) {
+  const tag = `postflop full hand (feedback ${feedback})`
+  const end = feedback === 'end'
+  await toHub(pg)
+  await pg.getByRole('radio', { name: /Play full hands/ }).click()
+  await pg.getByRole('button', { name: end ? 'At the end of the hand' : 'After each decision' }).click()
+  await pg.getByRole('button', { name: 'Start', exact: true }).click()
   let finished = false
   let decisions = 0
-  for (let guard = 0; guard < 30 && !finished; guard++) {
-    const state = await Promise.race([
-      page.locator('.act-btn:not([disabled])').first().waitFor({ timeout: 60000 }).then(() => 'decide'),
-      page.getByRole('button', { name: 'Continue the hand' }).waitFor({ timeout: 60000 }).then(() => 'feedback'),
-      page.getByRole('button', { name: 'Next hand' }).waitFor({ timeout: 60000 }).then(() => 'over'),
-      page.getByText('Something went wrong').waitFor({ timeout: 60000 }).then(() => 'error'),
-    ]).catch(() => 'timeout')
-    if (state === 'decide') {
-      const btns = page.locator('.act-btn:not([disabled])')
-      const texts = await btns.allTextContents()
-      const i = Math.max(0, texts.findIndex((t) => !/Fold/.test(t)))
-      await btns.nth(i).click()
-      decisions++
-    } else if (state === 'feedback') {
-      await page.getByRole('button', { name: 'Continue the hand' }).click()
-      await page.waitForTimeout(300)
-    } else {
-      finished = state === 'over'
-      if (state !== 'over') note(false, `postflop full hand: ${state}`)
-      break
+  let leaked = false
+  let tilesMoved = false
+  let barChecked = false
+  for (let hand = 0; hand < 4 && !finished; hand++) {
+    if (hand > 0) await pg.getByRole('button', { name: 'Next hand' }).click()
+    decisions = 0
+    for (let guard = 0; guard < 30; guard++) {
+      const state = await Promise.race([
+        pg.locator('.act-bar .act-btn:not([disabled])').first().waitFor({ timeout: 60000 }).then(() => 'decide'),
+        pg.getByRole('button', { name: 'Continue the hand' }).waitFor({ timeout: 60000 }).then(() => 'feedback'),
+        pg.getByRole('button', { name: 'Next hand' }).waitFor({ timeout: 60000 }).then(() => 'over'),
+        pg.getByText('Something went wrong').waitFor({ timeout: 60000 }).then(() => 'error'),
+      ]).catch(() => 'timeout')
+      if (state === 'decide') {
+        const tiles = await pg.locator('.stats').innerText()
+        const btns = pg.locator('.act-bar .act-btn:not([disabled])')
+        const texts = await btns.allTextContents()
+        await btns.nth(Math.max(0, texts.findIndex((t) => !/Fold/.test(t)))).click()
+        decisions++
+        if (end) {
+          await pg.waitForTimeout(150)
+          // Until the hand is over (its summary has a verdict of its own), nothing grades the decision.
+          const seen = (await pg.locator('.q-verdict, .q-feedback').count()) > 0 || (await pg.getByRole('button', { name: 'Continue the hand' }).count()) > 0
+          const moved = (await pg.locator('.stats').innerText()) !== tiles
+          if (!(await pg.getByRole('button', { name: 'Next hand' }).count())) {
+            leaked ||= seen
+            // The tiles only move when the hand is over.
+            tilesMoved ||= moved
+          }
+        }
+      } else if (state === 'feedback') {
+        if (!barChecked) {
+          await barUnderTable(pg, `${tag}, Continue the hand`)
+          barChecked = true
+        }
+        await pg.getByRole('button', { name: 'Continue the hand' }).click()
+        await pg.waitForTimeout(300)
+      } else {
+        if (state !== 'over') note(false, `${tag}: ${state}`)
+        break
+      }
     }
+    // End-of-hand mode needs a hand with a decision to open; a hand can end before you act.
+    finished = !end || decisions > 0
   }
-  note(finished && (await page.getByText(/Showdown|folds/).first().isVisible()), `postflop full hand: played to the end (${decisions} decisions)`)
+  note(finished && (await pg.getByText(/Showdown|folds/).first().isVisible()), `${tag}: played to the end (${decisions} decisions)`)
+  await barUnderTable(pg, `${tag}, Next hand`)
+  const ev = pg.locator('.stat', { hasText: 'EV won or lost' })
+  const actual = pg.locator('.stat', { hasText: 'Actual won or lost' })
+  note((await ev.isVisible()) && (await actual.isVisible()) && /bb|–/.test(await ev.innerText()) && /bb/.test(await actual.innerText()), `${tag}: EV and actual results are shown after the hand (${(await ev.locator('.stat-value').innerText()).trim()} / ${(await actual.locator('.stat-value').innerText()).trim()})`)
+  note(await pg.locator('.hand-result').getByText(/^EV/).isVisible(), `${tag}: the hand summary shows EV and actual`)
+  if (end) {
+    note(!leaked, `${tag}: no grade or feedback while the hand is played`)
+    note(!tilesMoved, `${tag}: session tiles do not move mid-hand`)
+    const rows = pg.locator('table.hand-log tbody tr')
+    note((await rows.count()) === decisions, `${tag}: the summary lists every decision (${await rows.count()})`)
+    await rows.first().click()
+    note(await pg.locator('.q-verdict').isVisible() && (await pg.locator('.why li').count()) >= 4, `${tag}: a summary row opens the full feedback`)
+    await pg.getByRole('button', { name: /Back to the hand summary/ }).click()
+    note(await pg.locator('table.hand-log').isVisible(), `${tag}: back to the summary`)
+  }
+  await pg.screenshot({ path: `${OUT}/full-hand-${feedback}.png`, fullPage: true })
 }
+await fullHand(page, 'step')
+await fullHand(page, 'end')
 
 // Postflop trainer, Work it out: one whole hand from preflop on one screen, estimating or painting
 // each number, deciding, and continuing to the end; with feedback after each step, or at the end
 // (then the debrief); then the phone width, with no sideways scrolling and a page that does not grow.
 async function workItOut(pg, label, { detail, input, feedback }) {
   const tag = `work it out (${label}, ${input}, feedback ${feedback})`
-  await pg.goto(`${BASE}#/`)
-  await pg.locator('.hero').waitFor()
-  await pg.goto(`${BASE}#/practice`)
-  const setup = pg.locator('.panel', { hasText: 'Set up a postflop drill' })
-  await setup.getByRole('button', { name: 'Work it out' }).click()
+  await toHub(pg)
+  await pg.getByRole('radio', { name: /Work it out/ }).click()
+  const setup = pg.locator('.drill-options')
   await setup.getByRole('button', { name: detail }).click()
   await setup.getByRole('button', { name: input === 'paint' ? 'Paint the range' : 'Type a percentage' }).click()
   await setup.getByRole('button', { name: feedback === 'step' ? 'After each step' : 'At the end of the hand' }).click()
-  await setup.getByRole('button', { name: 'Start' }).click()
+  await setup.getByRole('button', { name: 'Start', exact: true }).click()
   const end = feedback === 'end'
   let estimates = 0
   let paints = 0
@@ -463,6 +554,27 @@ async function workItOut(pg, label, { detail, input, feedback }) {
 }
 await workItOut(page, 'desktop', { detail: 'Every step', input: 'paint', feedback: 'step' })
 await workItOut(page, 'desktop', { detail: 'Every step', input: 'type', feedback: 'step' })
+
+// Weak spots, with the decisions logged by the drills above: rows appear, and Drill preselects the hub.
+{
+  const logged = await page.evaluate(() => JSON.parse(localStorage.getItem('gto-study/postflop/decisions/v1') ?? '{"recs":[]}').recs.length)
+  await page.goto(`${BASE}#/practice/weak-spots`)
+  if (!logged) note(true, 'weak spots: no postflop decisions were logged (library unreachable), skipped')
+  else {
+    await page.locator('[data-testid=weak-row]').first().waitFor()
+    const rows = await page.locator('[data-testid=weak-row]').count()
+    note(rows >= 3, `weak spots: ${logged} logged decisions give ${rows} rows`)
+    note(await page.getByRole('heading', { name: 'Situations' }).isVisible(), 'weak spots: situations are listed')
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    note(overflow <= 1, `weak spots: no sideways scroll (overflow ${overflow}px)`)
+    await page.screenshot({ path: `${OUT}/weak-spots.png`, fullPage: true })
+    await page.getByRole('link', { name: 'Drill' }).first().click()
+    const picked = page.getByRole('radio', { name: /Single decisions|Play full hands/, checked: true })
+    await picked.waitFor()
+    note(await page.getByText('From weak spots').isVisible(), `weak spots: Drill opens the hub with ${(await picked.locator('.drill-name').innerText()).trim()} preselected`)
+    note((await page.locator('.drill-options .spot-group .chip.on').count()) >= 1, 'weak spots: the drill’s spots are preselected')
+  }
+}
 
 // Spot builder: a narrow BTN range on a turn, solved in the browser, then a river.
 {
