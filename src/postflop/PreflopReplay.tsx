@@ -8,10 +8,10 @@ import { cardText } from './trainerParts'
 // flop is shown: the blinds, each fold, the raise and the call, in the order they happen.
 
 /** Milliseconds: before the first action, after a fold, after any other action, and on the finished line. */
-const START = 450
-const AFTER_FOLD = 300
-const AFTER_ACT = 750
-const HOLD = 800
+const START = 600
+const AFTER_FOLD = 450
+const AFTER_ACT = 1100
+const HOLD = 1200
 
 export function PreflopReplay({
   sol,
