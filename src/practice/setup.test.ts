@@ -9,6 +9,8 @@ describe('practice settings', () => {
     expect(s.post.spots).toEqual(['srp-co-bb'])
     expect(s.post.seats).toEqual(['oop', 'ip'])
     expect(s.post.feedback).toBe('end')
+    expect(s.post.replay).toBe(true)
+    expect(cleanSetup({ post: { replay: false } }).post.replay).toBe(false)
     expect(s.preflop.types).toEqual(['vs3bet'])
     expect(cleanSetup({ drill: 'golf' }).drill).toBe('preflop')
   })

@@ -737,3 +737,17 @@ export function evResult(decisions: readonly HandDecisionEv[]): number | null {
   const lost = decisions.reduce((s, d) => s + (d.evLoss ?? 0), 0)
   return first.bestEv - lost - first.investedBefore
 }
+
+/**
+ * How far hero's play in one hand fell short of perfect play, as two sums in bb. `max` is the
+ * theoretical maximum: the EV of the best action at hero's first decision, i.e. what the exact hand
+ * was worth from there with every decision played best (never below 0, since folding is worth 0).
+ * `lost` is the EV given up over the hand's decisions. lost / max is the share of the possible EV
+ * given up; over several hands, divide the sums. Null when the first decision has no EVs (or there
+ * was none).
+ */
+export function evShortfall(decisions: readonly HandDecisionEv[]): { max: number; lost: number } | null {
+  const first = decisions[0]
+  if (!first || first.bestEv === undefined) return null
+  return { max: Math.max(0, first.bestEv), lost: decisions.reduce((s, d) => s + (d.evLoss ?? 0), 0) }
+}

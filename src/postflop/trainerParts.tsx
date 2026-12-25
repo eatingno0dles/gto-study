@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { RANKS, SUIT_SYMBOLS, rankOf, suitOf } from '../poker/cards'
-import { loadSolution } from '../preflop/data'
+import { loadSolution, type PreflopSolution } from '../preflop/data'
 import { handCards, type PfFile } from './format'
 import type { PfState } from './game'
 import type { PfIndex } from './load'
@@ -24,8 +24,26 @@ export async function rangesFor(index: PfIndex): Promise<[number[], number[]]> {
   return [entry.ranges[index.spot.oop], entry.ranges[index.spot.ip]]
 }
 
+/** The preflop solution a spot was taken from (already loaded once its ranges are). */
+export const preflopFor = (index: PfIndex): Promise<PreflopSolution> => loadSolution(index.spot.preflop || PREFLOP)
+
 /** The hand so far, street by street: "Flop K♠ 4♥ 2♦: BB checks, you bet 1.8bb (33%)." */
-export function Story({ st, players, hero, heroCards, children }: { st: PfState; players: [string, string]; hero: 0 | 1; heroCards: number[]; children?: ReactNode }) {
+export function Story({
+  st,
+  players,
+  hero,
+  heroCards,
+  pre,
+  children,
+}: {
+  st: PfState
+  players: [string, string]
+  hero: 0 | 1
+  heroCards: number[]
+  /** The preflop action in short words (preflopLineActs), told before the flop. */
+  pre?: string[]
+  children?: ReactNode
+}) {
   const story: { street: string; cards: number[]; acts: string[] }[] = [{ street: 'Flop', cards: st.board.slice(0, 3), acts: [] }]
   for (const s of st.steps) {
     if (s.kind === 'card') story.push({ street: story.length === 1 ? 'Turn' : 'River', cards: [s.card], acts: [] })
@@ -33,7 +51,7 @@ export function Story({ st, players, hero, heroCards, children }: { st: PfState;
   }
   return (
     <p className="trainer-story">
-      You hold <strong>{heroCards.map(cardText).join(' ')}</strong> in the {players[hero]}.{' '}
+      You hold <strong>{heroCards.map(cardText).join(' ')}</strong> in the {players[hero]}. {pre?.length ? `Preflop: ${pre.join(', ')}. ` : ''}
       {story.map((s, i) => (
         <span key={i}>
           {s.street} {s.cards.map(cardText).join(' ')}

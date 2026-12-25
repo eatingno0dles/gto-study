@@ -380,6 +380,15 @@ async function fullHand(pg, feedback) {
   await pg.getByRole('radio', { name: /Play full hands/ }).click()
   await pg.getByRole('button', { name: end ? 'At the end of the hand' : 'After each decision' }).click()
   await pg.getByRole('button', { name: 'Start', exact: true }).click()
+  if (!end) {
+    // The preflop action plays out first: seats act one at a time, then the flop takes its place.
+    const skip = pg.getByRole('button', { name: 'Skip to the flop' })
+    const seen = await skip.waitFor({ timeout: 45000 }).then(() => true).catch(() => false)
+    const early = seen ? await pg.locator('.replay-story').innerText().catch(() => '') : ''
+    const flopHidden = seen && (await pg.locator('.pf-table').count()) === 0
+    await pg.locator('.pf-table').waitFor({ timeout: 60000 }).catch(() => {})
+    note(seen && flopHidden && /Preflop:/.test(early) && (await skip.count()) === 0, `${tag}: the preflop action is replayed before the flop ("${early.replace(/\s+/g, ' ').slice(0, 70)}")`)
+  }
   let finished = false
   let decisions = 0
   let leaked = false
@@ -429,10 +438,10 @@ async function fullHand(pg, feedback) {
   }
   note(finished && (await pg.getByText(/Showdown|folds/).first().isVisible()), `${tag}: played to the end (${decisions} decisions)`)
   await barUnderTable(pg, `${tag}, Next hand`)
-  const ev = pg.locator('.stat', { hasText: 'EV won or lost' })
-  const actual = pg.locator('.stat', { hasText: 'Actual won or lost' })
-  note((await ev.isVisible()) && (await actual.isVisible()) && /bb|–/.test(await ev.innerText()) && /bb/.test(await actual.innerText()), `${tag}: EV and actual results are shown after the hand (${(await ev.locator('.stat-value').innerText()).trim()} / ${(await actual.locator('.stat-value').innerText()).trim()})`)
-  note(await pg.locator('.hand-result').getByText(/^EV/).isVisible(), `${tag}: the hand summary shows EV and actual`)
+  const off = pg.locator('.stat', { hasText: 'Off the best possible EV' })
+  note((await off.isVisible()) && /[\d.]+%|–/.test(await off.innerText()), `${tag}: the share of the best possible EV given up is shown after the hand (${(await off.locator('.stat-value').innerText()).trim()})`)
+  note(await pg.locator('.hand-result').getByText(/Off the best possible EV/).isVisible(), `${tag}: the hand summary shows it too`)
+  note(/Preflop: .*(open|3-bet|4-bet)/.test(await pg.locator('.trainer-story').last().innerText()), `${tag}: the story tells the preflop action`)
   if (end) {
     note(!leaked, `${tag}: no grade or feedback while the hand is played`)
     note(!tilesMoved, `${tag}: session tiles do not move mid-hand`)

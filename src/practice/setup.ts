@@ -28,6 +28,8 @@ export interface PostSetup {
   skipPure: boolean
   /** Full hands only. */
   feedback: HandFeedback
+  /** Single decisions and full hands: play the preflop action out on the table before each hand. */
+  replay: boolean
 }
 
 export interface PracticeSetup {
@@ -42,7 +44,7 @@ const TYPES: SpotType[] = ['open', 'vsOpen', 'vs3bet', 'vs4bet']
 export const defaultSetup = (): PracticeSetup => ({
   drill: 'preflop',
   preflop: { solution: SOLUTIONS[0].id, types: ['open', 'vsOpen'], heroes: [], skipObvious: true },
-  post: { spots: ['srp-btn-bb'], seats: ['oop', 'ip'], streets: ['flop'], skipPure: true, feedback: 'step' },
+  post: { spots: ['srp-btn-bb'], seats: ['oop', 'ip'], streets: ['flop'], skipPure: true, feedback: 'step', replay: true },
 })
 
 const arr = <T>(x: unknown, ok: (v: unknown) => v is T): T[] | null => (Array.isArray(x) ? x.filter(ok) : null)
@@ -75,6 +77,7 @@ export function cleanSetup(raw: unknown): PracticeSetup {
       streets: streets?.length ? streets : d.post.streets,
       skipPure: typeof post.skipPure === 'boolean' ? post.skipPure : d.post.skipPure,
       feedback: post.feedback === 'end' ? 'end' : 'step',
+      replay: typeof post.replay === 'boolean' ? post.replay : d.post.replay,
     },
   }
 }

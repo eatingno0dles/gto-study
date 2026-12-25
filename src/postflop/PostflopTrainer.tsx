@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { PostSetup } from '../practice/setup'
+import type { PreflopSolution } from '../preflop/data'
 import { StrategyGrid } from '../preflop/StrategyGrid'
 import { GRADE_INFO, isMiss, spotWeight, type SpotRecord } from '../preflop/trainer'
 import { NextBar, Stat } from '../ui/controls'
@@ -10,13 +11,15 @@ import { actionLabel, advance, classOf, fmtChips, gridView, initialState, lineTo
 import { hasEv, loadFlopEv, loadTurnEv } from './ev'
 import { describeLoadError, loadFlop, loadIndex, type PfFlopRecord, type PfIndex } from './load'
 import { PostflopTable } from './PostflopTable'
-import { Story, cardText, holeOf, pct, rangesFor } from './trainerParts'
+import { preflopLineActs } from './preflopLine'
+import { PreflopReplay } from './PreflopReplay'
+import { Story, cardText, holeOf, pct, preflopFor, rangesFor } from './trainerParts'
 import { decodeRiverTree, handRiverInputs, riverSettings } from './river'
 import { cachedRiver, cancelPrefetches, describeRiverError, prefetchHandRivers, solveRiver, warmSolver } from './riverClient'
 import {
   dealHands,
   deckDeal,
-  evResult,
+  evShortfall,
   explainPf,
   gradePf,
   handOutcome,
@@ -42,6 +45,8 @@ interface Prepared {
   f: PfFile
   index: PfIndex
   weights: [number[], number[]]
+  /** The preflop solution the spot comes from: its line is replayed and told in the story. */
+  sol: PreflopSolution
   st: PfState & { node: PfDecision }
 }
 type Records = Record<string, SpotRecord>
@@ -85,11 +90,11 @@ async function prepare(q: PfQuestion): Promise<Prepared> {
   const index = await loadIndex(q.spot)
   const rec = index.flops.find((x) => x.flop === q.flop)
   if (!rec) throw new Error('missing')
-  const [f, weights] = await Promise.all([loadFlop(q.spot, rec.file), rangesFor(index)])
+  const [f, weights, sol] = await Promise.all([loadFlop(q.spot, rec.file), rangesFor(index), preflopFor(index)])
   const st = questionState(f, q)
   if (!st) throw new Error('This hand no longer fits the solved tree.')
   await withEvs(q.spot, rec, st)
-  return { q, f, index, weights, st }
+  return { q, f, index, weights, sol, st }
 }
 
 /** Draws a new question: spots you miss more come up more, flops by how often they occur. */
@@ -101,7 +106,7 @@ async function makeQuestion(setup: PostSetup, records: Records): Promise<Prepare
     const k = keys[weightedIndex(keys.map((x) => spotWeight(records[recordKey(x.spot, x.hero, x.street)])), Math.random)]
     const index = await loadIndex(k.spot)
     const rec = index.flops[weightedIndex(index.flops.map((x) => x.share), Math.random)]
-    const [f, weights] = await Promise.all([loadFlop(k.spot, rec.file), rangesFor(index)])
+    const [f, weights, sol] = await Promise.all([loadFlop(k.spot, rec.file), rangesFor(index), preflopFor(index)])
     for (let i = 0; i < 12; i++) {
       const r = playToDecision(f, weights, k.hero, k.street, Math.random, { keepPure: setup.skipPure ? 0.25 : 1 })
       if (!r) continue
@@ -109,7 +114,7 @@ async function makeQuestion(setup: PostSetup, records: Records): Promise<Prepare
       const st = questionState(f, q)
       if (st) {
         await withEvs(k.spot, rec, st)
-        return { q, f, index, weights, st }
+        return { q, f, index, weights, sol, st }
       }
     }
   }
@@ -123,8 +128,8 @@ const ignoreKey = (e: KeyboardEvent) => {
   return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA'
 }
 
-const bbSigned = (x: number) => `${x >= 0.005 ? '+' : x <= -0.005 ? '−' : ''}${Math.abs(x).toFixed(1)}bb`
-const toneOf = (x: number | null) => (x === null ? undefined : x > 0.005 ? 'good' : x < -0.005 ? 'bad' : undefined)
+/** EV given up as a share of the best possible EV: "4.2%"; a dash without EVs or when there was nothing to win. */
+const offMax = (s: { max: number; lost: number } | null) => (s && s.max >= 0.05 ? `${((100 * s.lost) / s.max).toFixed(1)}%` : '–')
 
 // ---------- Single decisions ----------
 
@@ -137,6 +142,8 @@ export function SingleDrill({ setup }: { setup: PostSetup }) {
   const [queue, setQueue] = useState<{ q: PfQuestion; due: number }[]>([])
   const [count, setCount] = useState(0)
   const [session, setSession] = useState({ n: 0, good: 0, misses: 0, lost: 0, evN: 0 })
+  /** The preflop action of the new hand is still playing out on the table. */
+  const [replay, setReplay] = useState(false)
   const ahead = useRef<Promise<Prepared> | null>(null)
 
   const next = useCallback(async () => {
@@ -157,6 +164,7 @@ export function SingleDrill({ setup }: { setup: PostSetup }) {
       // The old hand and its feedback stay up until the new one is ready.
       setAnswer(null)
       setCur(p)
+      setReplay(setup.replay)
       // Deal the next hand in the background while this one is answered.
       const pre = makeQuestion(setup, records)
       pre.catch(() => {})
@@ -178,7 +186,7 @@ export function SingleDrill({ setup }: { setup: PostSetup }) {
 
   const answerWith = useCallback(
     (action: number) => {
-      if (!cur || answer || loading) return
+      if (!cur || answer || loading || replay) return
       const { q, f, st } = cur
       const graded = gradePf(st.node, handCount(f, q.hero), q.hands[q.hero], action, st.pot + st.invested[0] + st.invested[1])
       setAnswer({ action, graded })
@@ -196,13 +204,15 @@ export function SingleDrill({ setup }: { setup: PostSetup }) {
       saveRecords(nextRecords)
       logDecision('single', { spot: q.spot, st, hero: q.hero, heroCards: handCards(f, q.hero, q.hands[q.hero]), action, graded })
     },
-    [cur, answer, loading, count, records],
+    [cur, answer, loading, replay, count, records],
   )
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (ignoreKey(e) || !cur || loading) return
-      if (!answer) {
+      if (replay) {
+        if (skipKey(e)) setReplay(false)
+      } else if (!answer) {
         const k = Number(e.key)
         if (k >= 1 && k <= cur.st.node.actions.length) answerWith(k - 1)
       } else if (e.key === ' ' || e.key === 'Enter') {
@@ -212,7 +222,7 @@ export function SingleDrill({ setup }: { setup: PostSetup }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [cur, answer, loading, answerWith, next])
+  }, [cur, answer, loading, replay, answerWith, next])
 
   const link = cur ? `#/solver?${new URLSearchParams({ pf: cur.q.spot, f: cur.q.flop, ...(cur.q.line.length ? { pl: cur.q.line.join('-') } : {}) }).toString()}` : ''
 
@@ -235,7 +245,9 @@ export function SingleDrill({ setup }: { setup: PostSetup }) {
         </Panel>
       )}
       {!cur && loading && <p className="muted">Dealing…</p>}
-      {cur && (
+      {cur && replay ? (
+        <ReplayPanel index={cur.index} sol={cur.sol} hero={cur.q.hero} cards={holeOf(cur.f, cur.q.hero, cur.q.hands[cur.q.hero])} onDone={() => setReplay(false)} />
+      ) : cur ? (
         <Question
           p={cur}
           answer={answer}
@@ -251,8 +263,25 @@ export function SingleDrill({ setup }: { setup: PostSetup }) {
             </NextBar>
           }
         />
-      )}
+      ) : null}
     </>
+  )
+}
+
+/** Space, Enter or Escape (not held down) skips the preflop replay. */
+const skipKey = (e: KeyboardEvent) => {
+  if (e.key !== ' ' && e.key !== 'Enter' && e.key !== 'Escape') return false
+  e.preventDefault()
+  return !e.repeat
+}
+
+/** The new hand's preflop action playing out, in the place the decision will take. */
+function ReplayPanel({ index, sol, hero, cards, onDone }: { index: PfIndex; sol: PreflopSolution; hero: 0 | 1; cards: number[]; onDone: () => void }) {
+  const seat = hero === 0 ? index.spot.oop : index.spot.ip
+  return (
+    <Panel title={`${index.spot.label} · you are ${seat}`} tag={<span className="tag">Preflop</span>}>
+      <PreflopReplay sol={sol} line={index.spot.line} bottom={seat} cards={cards} onDone={onDone} />
+    </Panel>
   )
 }
 
@@ -280,6 +309,7 @@ function Question({
   const players: [string, string] = [index.spot.oop, index.spot.ip]
   const hero = q.hero
   const villain = (1 - hero) as 0 | 1
+  const pre = preflopLineActs(p.sol, index.spot.line, players[hero])
   const heroCards = holeOf(f, hero, q.hands[hero])
   const villainCards = holeOf(f, villain, q.hands[villain])
   const node = st.node
@@ -297,7 +327,7 @@ function Question({
       tag={tag ?? <span className={`tag${q.review ? ' tag-warn' : ''}`}>{q.review ? 'Review of a miss' : `${st.street[0].toUpperCase()}${st.street.slice(1)}`}</span>}
     >
       <PostflopTable st={st} players={players} bottom={players[hero]} viewing={null} shown={shown} />
-      <Story st={st} players={players} hero={hero} heroCards={heroCards}>
+      <Story st={st} players={players} hero={hero} heroCards={heroCards} pre={pre}>
         <span className="muted">
           Pot {fmtChips(potNow)}
           {toCall > 0 ? ` · ${fmtChips(toCall)} to call` : ''}
@@ -420,6 +450,7 @@ interface HandSetup {
   f: PfFile
   index: PfIndex
   weights: [number[], number[]]
+  sol: PreflopSolution
   hero: 0 | 1
   hands: [number, number]
   flop: string
@@ -436,8 +467,8 @@ interface HandTally {
   good: number
   lost: number
   evN: number
-  net: number
-  ev: number | null
+  /** The hand's best possible EV and the EV given up (evShortfall), bb. */
+  short: { max: number; lost: number } | null
 }
 
 const START_BB = 100
@@ -449,9 +480,9 @@ const tallyOf = (log: readonly Played[]) => ({
   evN: log.filter((d) => d.graded.evLoss !== undefined).length,
 })
 
-/** What the hand was worth by EV (see evResult), from your logged decisions. */
-const handEv = (log: readonly Played[]) =>
-  evResult(
+/** The hand's best possible EV and what you gave up of it (see evShortfall), from your logged decisions. */
+const handShort = (log: readonly Played[]) =>
+  evShortfall(
     log.map((d) => ({
       bestEv: d.graded.evs && d.graded.best !== undefined ? d.graded.evs[d.graded.best] : undefined,
       evLoss: d.graded.evLoss,
@@ -478,6 +509,8 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
   const [log, setLog] = useState<Played[]>([])
   const [done, setDone] = useState<HandTally[]>([])
   const [peek, setPeek] = useState<number | null>(null)
+  /** The preflop action of the new hand is still playing out on the table. */
+  const [replay, setReplay] = useState(false)
   const logRef = useRef<Played[]>([])
   const counted = useRef<PfState | null>(null)
   const started = useRef(false)
@@ -520,7 +553,7 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
       // The hand is over: its numbers join the session (in end-of-hand mode, only now).
       counted.current = s
       const l = logRef.current
-      setDone((x) => [...x, { ...tallyOf(l), net: netOf(h, s), ev: handEv(l) }])
+      setDone((x) => [...x, { ...tallyOf(l), short: handShort(l) }])
     }
   }, [])
 
@@ -536,13 +569,14 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
       const k = keys[weightedIndex(keys.map((x) => spotWeight(records[recordKey(x.spot, x.hero, 'flop')])), Math.random)]
       const index = await loadIndex(k.spot)
       const rec = index.flops[weightedIndex(index.flops.map((x) => x.share), Math.random)]
-      const [f, weights] = await Promise.all([loadFlop(k.spot, rec.file), rangesFor(index)])
+      const [f, weights, sol] = await Promise.all([loadFlop(k.spot, rec.file), rangesFor(index), preflopFor(index)])
       const hands = dealHands(f, weights, k.hero, Math.random)
       if (!hands) throw new Error('Could not deal a hand on this flop. Try again.')
       const h: HandSetup = {
         f,
         index,
         weights,
+        sol,
         hero: k.hero,
         hands,
         flop: rec.flop,
@@ -554,6 +588,8 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
       await withEvs(k.spot, rec, initialState(f))
       setHand(h)
       setSt(null)
+      // The preflop action plays out on the table while the hand is played to your first decision.
+      setReplay(setup.replay)
       const s = await playToHero(f, initialState(f), hands, k.hero, Math.random, solverFor(h), h.deal)
       await withEvs(h.spot, h.rec, s)
       finish(h, s)
@@ -590,7 +626,7 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
   )
 
   const answerWith = (action: number) => {
-    if (!hand || !st || st.node.tag !== 0 || answer || busy) return
+    if (!hand || !st || st.node.tag !== 0 || answer || busy || replay) return
     const dst = st as PfState & { node: PfDecision }
     const node = dst.node
     const graded = gradePf(node, handCount(hand.f, hand.hero), hand.hands[hand.hero], action, st.pot + st.invested[0] + st.invested[1])
@@ -601,6 +637,7 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
       f: hand.f,
       index: hand.index,
       weights: hand.weights,
+      sol: hand.sol,
       st: dst,
     }
     pushLog({ p, action, graded, label: labels[action], labels, bestAction: best, investedBefore: START_BB - st.stacks[hand.hero] / CHIPS_PER_BB })
@@ -627,7 +664,12 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (ignoreKey(e) || busy) return
+      if (ignoreKey(e)) return
+      if (replay) {
+        if (skipKey(e)) setReplay(false)
+        return
+      }
+      if (busy) return
       if (peek !== null) {
         if (e.key === ' ' || e.key === 'Enter' || e.key === 'Escape') {
           e.preventDefault()
@@ -649,9 +691,7 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
   // Session numbers: finished hands, plus (with feedback after each decision) the hand being played.
   const live = end || over ? { n: 0, good: 0, lost: 0, evN: 0 } : tallyOf(log)
   const tot = done.reduce((a, h) => ({ n: a.n + h.n, good: a.good + h.good, lost: a.lost + h.lost, evN: a.evN + h.evN }), live)
-  const net = done.reduce((s, h) => s + h.net, 0)
-  const evHands = done.filter((h) => h.ev !== null)
-  const ev = evHands.reduce((s, h) => s + h.ev!, 0)
+  const short = done.reduce((a, h) => (h.short ? { max: a.max + h.short.max, lost: a.lost + h.short.lost } : a), { max: 0, lost: 0 })
   const players: [string, string] | null = hand ? [hand.index.spot.oop, hand.index.spot.ip] : null
 
   return (
@@ -660,11 +700,11 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
         <Stat label="Hands played" value={done.length} />
         <Stat label="Best or correct" value={tot.n ? pct(tot.good / tot.n) : '–'} />
         <Stat label="EV lost per decision" value={tot.evN ? `${(tot.lost / tot.evN).toFixed(2)}bb` : '–'} />
-        <Stat label="EV won or lost" value={evHands.length ? bbSigned(ev) : '–'} tone={evHands.length ? toneOf(ev) : undefined} />
-        <Stat label="Actual won or lost" value={bbSigned(net)} tone={toneOf(net)} />
+        <Stat label="Off the best possible EV" value={offMax(short)} />
       </div>
       <p className="muted small stats-note">
-        EV: what your decisions were worth on average, with the luck of the cards removed. Actual: the chips you won or lost.
+        Off the best possible EV: the EV you gave up, as a share of what your hands were worth with every decision played best. 0% is perfect play; the luck of
+        the cards does not move it.
         {end ? ' Feedback comes at the end of each hand.' : ''}
       </p>
       {error && (
@@ -677,13 +717,16 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
           </button>
         </Panel>
       )}
-      {hand && st && st.node.tag === 0 && !busy ? (
+      {hand && replay ? (
+        <ReplayPanel index={hand.index} sol={hand.sol} hero={hand.hero} cards={holeOf(hand.f, hand.hero, hand.hands[hand.hero])} onDone={() => setReplay(false)} />
+      ) : hand && st && st.node.tag === 0 && !busy ? (
         <Question
           p={{
             q: { spot: hand.spot, flop: hand.flop, line: lineTokens(st), hero: hand.hero, hands: hand.hands },
             f: hand.f,
             index: hand.index,
             weights: hand.weights,
+            sol: hand.sol,
             st: st as PfState & { node: PfDecision },
           }}
           answer={answer}
@@ -729,7 +772,13 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
               viewing={null}
               shown={hand.hero === 0 ? [holeOf(hand.f, 0, hand.hands[0]), null] : [null, holeOf(hand.f, 1, hand.hands[1])]}
             />
-            <Story st={st} players={players} hero={hand.hero} heroCards={holeOf(hand.f, hand.hero, hand.hands[hand.hero])} />
+            <Story
+              st={st}
+              players={players}
+              hero={hand.hero}
+              heroCards={holeOf(hand.f, hand.hero, hand.hands[hand.hero])}
+              pre={preflopLineActs(hand.sol, hand.index.spot.line, players[hand.hero])}
+            />
             {busy && (
               <p className="act-wait muted" role="status">
                 {busy}
@@ -738,7 +787,7 @@ export function FullHandDrill({ setup }: { setup: PostSetup }) {
           </Panel>
         )
       )}
-      {busy && !(hand && st) && (
+      {busy && !(hand && (st || replay)) && (
         <p className="muted" role="status">
           {busy}
         </p>
@@ -767,7 +816,7 @@ function HandOver({
   const heroCards = holeOf(hand.f, hero, hand.hands[hero])
   const villainCards = holeOf(hand.f, villain, hand.hands[villain])
   const net = netOf(hand, st)
-  const ev = handEv(log)
+  const short = handShort(log)
   const shown: [number[] | null, number[] | null] = [null, null]
   shown[hero] = heroCards
   shown[villain] = villainCards
@@ -785,7 +834,7 @@ function HandOver({
   return (
     <Panel title={`${hand.index.spot.label} · you are ${players[hero]}`} tag={<span className="tag">Hand over</span>}>
       <PostflopTable st={st} players={players} bottom={players[hero]} viewing={null} shown={shown} />
-      <Story st={st} players={players} hero={hero} heroCards={heroCards} />
+      <Story st={st} players={players} hero={hero} heroCards={heroCards} pre={preflopLineActs(hand.sol, hand.index.spot.line, players[hero])} />
       <NextBar>
         <button className="btn btn-primary" autoFocus onClick={onNext}>
           Next hand
@@ -798,11 +847,13 @@ function HandOver({
         <div className={`q-verdict ${net > 0 ? 'good' : net < 0 ? 'bad' : ''}`}>{result}</div>
         <p className="hand-result">
           <span>
-            EV <strong className={toneOf(ev) ?? ''}>{ev === null ? '–' : bbSigned(ev)}</strong>
+            Off the best possible EV <strong>{offMax(short)}</strong>
           </span>
-          <span>
-            Actual <strong className={toneOf(net) ?? ''}>{bbSigned(net)}</strong>
-          </span>
+          {short && (
+            <span className="muted">
+              gave up {short.lost.toFixed(2)}bb of {short.max.toFixed(2)}bb
+            </span>
+          )}
           <span className="muted">
             {players[villain]} held <strong>{villainCards.map(cardText).join(' ')}</strong>
           </span>

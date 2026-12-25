@@ -7,6 +7,7 @@ import { comboEquities, equityAgainst } from './comboEquity'
 import { CHIPS_PER_BB, handCards, handCount, type PfAction, type PfDecision, type PfFile } from './format'
 import { COMBOS, actionLabel, advance, classOf, initialState, prob, type PfState } from './game'
 import { enterRiver } from './river'
+import { RAISE_NAMES, preflopLineActs } from './preflopLine'
 import { HAND_TYPES, handType, type HandType } from './summary'
 import { cardsThatCanCome, gradePf, handEvs, readHand, weightedIndex, type CardDeal, type PfGraded, type RiverSolve } from './trainer'
 
@@ -412,7 +413,6 @@ interface PfWords {
   row: string
 }
 
-const RAISE_NAMES = ['raise', '3-bet', '4-bet', '5-bet', '6-bet']
 
 function pfWords(a: PreflopAction, node: PreflopNode, raises: number, lastRaiserIsOther: boolean): PfWords {
   const to = a.toBb !== undefined ? `${Number(a.toBb.toFixed(2))}bb` : ''
@@ -1701,44 +1701,7 @@ export function debriefVerdict(steps: readonly ChainStep[], chains: readonly Dec
 // ---------- The action line ----------
 
 /** Preflop actions up to step `upto` of the line, short: "UTG, HJ and CO fold", "BTN opens 2.5bb", "you call". */
-export function preflopActs(h: WalkHand, p: PreflopInput, upto: number): string[] {
-  const heroName = h.names[h.hero]
-  const out: string[] = []
-  let folds: string[] = []
-  let raises = 0
-  const flush = () => {
-    if (folds.length) out.push(`${listText(folds)} fold${folds.length === 1 ? 's' : ''}`)
-    folds = []
-  }
-  stepsOf(p.sol, p.line).forEach((s, i) => {
-    if (i > upto) return
-    const { node, action: a } = s
-    const you = node.actor === heroName
-    if (a.kind === 'fold' && !you) {
-      folds.push(node.actor)
-      return
-    }
-    flush()
-    const to = a.toBb !== undefined ? `${Number(a.toBb.toFixed(2))}bb` : ''
-    const nm = RAISE_NAMES[Math.min(raises, RAISE_NAMES.length - 1)]
-    const [base, third3] =
-      a.kind === 'raise'
-        ? raises === 0
-          ? [`open ${to}`, `opens ${to}`]
-          : [`${nm} to ${to}`, `${nm}s to ${to}`]
-        : a.kind === 'allin'
-          ? ['go all-in', 'goes all-in']
-          : a.kind === 'call'
-            ? node.toCallBb > 0
-              ? ['call', 'calls']
-              : ['check', 'checks']
-            : ['fold', 'folds']
-    out.push(you ? `you ${base}` : `${node.actor} ${third3}`)
-    if (a.kind === 'raise' || a.kind === 'allin') raises++
-  })
-  flush()
-  return out
-}
+export const preflopActs = (h: WalkHand, p: PreflopInput, upto: number): string[] => preflopLineActs(p.sol, p.line, h.names[h.hero], upto)
 
 /** The postflop line by street: "Flop K♠4♥2♦: BB checks, you bet 1.8bb (33%)". */
 export function postflopSegs(h: WalkHand, st: PfState): { street: WStreet; cards: number[]; acts: string[] }[] {

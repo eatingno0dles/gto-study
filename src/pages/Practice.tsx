@@ -179,6 +179,14 @@ export function Practice() {
                 />
               </OptRow>
             )}
+            {(setup.drill === 'single' || setup.drill === 'full') && (
+              <OptRow label="Preflop">
+                <label className="check">
+                  <input type="checkbox" checked={setup.post.replay} onChange={(e) => setPost({ replay: e.target.checked })} />
+                  <span>Play out the preflop action before each hand</span>
+                </label>
+              </OptRow>
+            )}
             {setup.drill === 'steps' && <WalkOptions />}
             <OptRow label="Your seat">
               <ChipSet

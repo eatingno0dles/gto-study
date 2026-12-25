@@ -1406,6 +1406,17 @@ a.pillar:hover {
   margin: 8px auto 0;
   max-width: 620px;
 }
+/* The replay's line grows as seats act: room for it up front, so the table and Skip stay put. */
+.replay-story {
+  min-height: 3.2em;
+  min-height: 2lh;
+}
+@media (max-width: 640px) {
+  .replay-story {
+    min-height: 4.8em;
+    min-height: 3lh;
+  }
+}
 .why {
   margin-top: 4px;
   padding: 10px 14px 12px;

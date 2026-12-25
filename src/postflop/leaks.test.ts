@@ -15,7 +15,7 @@ import {
   summarize,
   type PfDecisionRec,
 } from './leaks'
-import { evResult, type PfGraded } from './trainer'
+import { evResult, evShortfall, type PfGraded } from './trainer'
 
 /**
  * A line written street by street, OOP acting first on each street: "x b30 c | x" is check, bet
@@ -237,5 +237,14 @@ describe('EV result of a hand', () => {
     // No EVs at the first decision, or no decision: unknown.
     expect(evResult([{ investedBefore: 2.5 }, { bestEv: 1, evLoss: 0, investedBefore: 5 }])).toBeNull()
     expect(evResult([])).toBeNull()
+  })
+
+  it('measures the EV given up against the best possible EV of the hand', () => {
+    // Worth 3bb at the first decision with every decision played best; 0.75bb given up over the hand.
+    expect(evShortfall([{ bestEv: 3, evLoss: 0, investedBefore: 2.5 }, { bestEv: 1, evLoss: 0.5, investedBefore: 6 }, { evLoss: 0.25, investedBefore: 9 }])).toEqual({ max: 3, lost: 0.75 })
+    // Rounding noise below zero counts as nothing to win.
+    expect(evShortfall([{ bestEv: -0.001, evLoss: 0, investedBefore: 2.5 }])!.max).toBe(0)
+    expect(evShortfall([{ investedBefore: 2.5 }])).toBeNull()
+    expect(evShortfall([])).toBeNull()
   })
 })
