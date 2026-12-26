@@ -28,11 +28,13 @@ import {
   playToDecision,
   questionState,
   readHand,
+  repliesTo,
   shuffledDeck,
   weightedIndex,
   type CardDeal,
   type PfGraded,
   type PfQuestion,
+  type Reply,
 } from './trainer'
 
 // The postflop drills: single decisions (a hand dealt from both ranges, played out with the solved
@@ -364,6 +366,10 @@ function Feedback({ p, labels, answer, villainCards, full }: { p: Prepared; labe
   const heroCards = handCards(f, hero, q.hands[hero])
   const theirRead = readHand(villainCards, st.board)
   const best = g.mix.indexOf(Math.max(...g.mix))
+  const replies = useMemo(() => repliesTo(f, st, q.hands, weights), [f, st, q.hands, weights])
+  const villainName = players[1 - hero]
+  // Every action the solution uses that is worth as much as the best one (within 0.05bb) is tagged best.
+  const isBest = (a: number) => g.best !== undefined && !!g.evs && (a === g.best || (g.mix[a] > 0.001 && g.evs[g.best] - g.evs[a] <= 0.05))
 
   return (
     <div className={`q-feedback ${info.tone === 'good' ? 'ok' : 'no'}`} style={{ marginTop: 14 }}>
@@ -392,6 +398,43 @@ function Feedback({ p, labels, answer, villainCards, full }: { p: Prepared; labe
           </>
         )}
       </p>
+      <div className="why opts">
+        <div className="why-title">Your options</div>
+        <table className="data opt-table">
+          <thead>
+            <tr>
+              <th>Option</th>
+              <th className="num">Solver, this hand</th>
+              <th className="num">EV</th>
+              <th>Then {villainName}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {labels.map((l, a) => {
+              const then = replyText(replies[a], st.node.actions[a].kind, st.street)
+              return (
+                <tr key={a} className={a === answer.action ? 'hl' : undefined}>
+                  <td>
+                    {l}
+                    {a === answer.action && <span className="opt-tag">you</span>}
+                    {isBest(a) && <span className="opt-tag best">best</span>}
+                    {/* Narrow screens: the reply sits under the option instead of in a fourth column. */}
+                    <div className="opt-then-inline" aria-hidden="true">
+                      {replies[a] ? `${villainName} ${then}` : then}
+                    </div>
+                  </td>
+                  <td className="num">{pct(g.mix[a])}</td>
+                  <td className="num">{g.evs ? evStr(g.evs[a]) : '–'}</td>
+                  <td className="opt-then">{then}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        <p className="muted small" style={{ margin: '6px 0 0' }}>
+          {villainName}’s replies are over the hands they can hold given your cards.
+        </p>
+      </div>
       <div className="why">
         <div className="why-title">Why</div>
         <ul>
@@ -429,6 +472,26 @@ function Feedback({ p, labels, answer, villainCards, full }: { p: Prepared; labe
 }
 
 const colours = (st: PfState & { node: PfDecision }) => pfColours(st.node.actions)
+
+/** "bets 68% · checks 32%" after your check; "folds 37% · calls 63%" after your bet; where the hand goes when they do not act. */
+function replyText(r: Reply | null, kind: string, street: string): string {
+  if (!r) return kind === 'fold' ? 'the hand ends' : street === 'river' ? 'showdown' : `the ${street === 'flop' ? 'turn' : 'river'} is dealt`
+  const parts: [string, number][] =
+    kind === 'check'
+      ? [
+          ['bets', r.raise],
+          ['checks', r.check],
+        ]
+      : [
+          ['folds', r.fold],
+          ['calls', r.call],
+          ['raises', r.raise],
+        ]
+  return parts
+    .filter(([, x]) => x >= 0.005)
+    .map(([w, x]) => `${w} ${pct(x)}`)
+    .join(' · ')
+}
 const evStr = (x: number) => `${x < -0.0049 ? '−' : '+'}${Math.abs(x).toFixed(2)}bb`
 
 // ---------- Full hands ----------

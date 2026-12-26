@@ -403,6 +403,44 @@ const pctStr = (x: number) => `${Math.round(x * 100)}%`
 const listText = (items: string[]) =>
   items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
 
+/** How the opponent answers one of hero's actions: shares of the hands they can hold. `raise` counts bets, raises and all-ins. */
+export interface Reply {
+  fold: number
+  check: number
+  call: number
+  raise: number
+}
+
+/**
+ * What the opponent does after each of hero's actions at this decision, from their solved strategy
+ * over the hands they can hold (hero's cards and the board removed). Null for an action they do not
+ * answer on this street: a fold, or a call or check that ends the street.
+ */
+export function repliesTo(f: PfFile, st: PfState & { node: PfDecision }, hands: readonly [number, number], weights: readonly [readonly number[], readonly number[]]): (Reply | null)[] {
+  const hero = st.node.player
+  const villain = (1 - hero) as 0 | 1
+  const vn = handCount(f, villain)
+  const dead = new Set<number>([...handCards(f, hero, hands[hero]), ...st.board])
+  return st.node.actions.map((_, a) => {
+    const reply = advance(f, st, { action: a })?.node
+    if (!reply || reply.tag !== 0 || reply.player !== villain) return null
+    const out: Reply = { fold: 0, check: 0, call: 0, raise: 0 }
+    let tot = 0
+    for (let j = 0; j < vn; j++) {
+      const cards = handCards(f, villain, j)
+      if (dead.has(cards[0]) || dead.has(cards[1])) continue
+      const w = weights[villain][classOf(cards[0], cards[1])] * st.reach[villain][j]
+      if (w <= 1e-9) continue
+      tot += w
+      reply.actions.forEach((b, k) => {
+        out[b.kind === 'fold' || b.kind === 'check' || b.kind === 'call' ? b.kind : 'raise'] += w * prob(reply, vn, k, j)
+      })
+    }
+    if (tot <= 0) return null
+    return { fold: out.fold / tot, check: out.check / tot, call: out.call / tot, raise: out.raise / tot }
+  })
+}
+
 /**
  * Plain-language reasons for a postflop decision: what the hand is, how it does against the
  * opponent's range, where it sits in hero's range, the price, and the usual role of the main action.
@@ -462,7 +500,7 @@ export function explainPf(
       ? 'Nothing in your own range here has a better made hand right now.'
       : `About ${pctStr(stronger)} of your own range here has a better made hand right now.`,
   )
-  points.push(`With your whole range here the solution plays ${mixText(rangeTotals)}; with this hand, ${mixText(mix)}.`)
+  points.push(`With your whole range here the solution plays ${mixText(rangeTotals)}.`)
 
   const draws = read.draws.filter((d) => !d.includes('backdoor')).length > 0
   if (aggressive(main.kind)) {
@@ -511,7 +549,23 @@ export function explainPf(
       }
     }
   } else if (main.kind === 'check') {
-    if (equity >= 0.7) points.push(`Strong hands sometimes check too, which keeps your checks from being only weak hands and lets ${V} bet.`)
+    if (equity >= 0.7) {
+      // A strong hand that checks: how often their chips go in after a check, against after a bet.
+      const replies = repliesTo(f, st, hands, weights)
+      const evs = handEvs(st.node, n, hands[hero])
+      const bets = st.node.actions.map((_, i) => i).filter((i) => aggressive(st.node.actions[i].kind) && replies[i])
+      const bet = bets.length ? bets.reduce((b, i) => ((evs ? evs[i] > evs[b] : mix[i] > mix[b]) ? i : b), bets[0]) : -1
+      const afterCheck = replies[order[0]]
+      if (afterCheck && bet >= 0) {
+        const cont = 1 - replies[bet]!.fold
+        points.push(
+          `If you check, ${V} bets ${pctStr(afterCheck.raise)} of the time; if you ${labels[bet].toLowerCase()}, ${V} continues ${pctStr(cont)}. ` +
+            (afterCheck.raise > cont + 0.01
+              ? `Their chips go in more often after a check, and checking strong hands keeps your checks from being only weak ones.`
+              : `Checking strong hands some of the time keeps your checks from being only weak ones.`),
+        )
+      } else points.push(`Strong hands sometimes check too, which keeps your checks from being only weak hands and lets ${V} bet.`)
+    }
     else if (equity >= 0.45)
       points.push(`Medium-strength hands often check: they win at showdown often enough, but a bet gets called mostly by better hands.`)
     else

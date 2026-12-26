@@ -17,6 +17,7 @@ import {
   questionState,
   rangeHands,
   readHand,
+  repliesTo,
   riversAhead,
   shareStronger,
   shuffledDeck,
@@ -104,6 +105,31 @@ describe.skipIf(!real)('playing to a decision on a solved flop', () => {
       expect(g.mix.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6)
     }
     expect(found).toBeGreaterThan(150)
+  })
+
+  it('gives the opponent’s reply to each action as shares that add up to 1', () => {
+    const rng = mulberry32(11)
+    let seen = 0
+    for (let i = 0; i < 60; i++) {
+      const hero = (i % 2) as 0 | 1
+      const r = playToDecision(f, [w, w], hero, i % 3 === 0 ? 'turn' : 'flop', rng, { keepPure: 1 })
+      if (!r) continue
+      const st = questionState(f, { line: r.line, hero })!
+      const replies = repliesTo(f, st, r.hands, [w, w])
+      expect(replies.length).toBe(st.node.actions.length)
+      st.node.actions.forEach((a, k) => {
+        const rep = replies[k]
+        // A fold is never answered; a bet or raise always is (unless it is an all-in nobody can call).
+        if (a.kind === 'fold') expect(rep).toBeNull()
+        if (!rep) return
+        seen++
+        expect(rep.fold + rep.check + rep.call + rep.raise).toBeCloseTo(1, 6)
+        // After a check nobody folds or calls; after a bet nobody checks.
+        if (a.kind === 'check') expect(rep.fold + rep.call).toBeCloseTo(0, 9)
+        else expect(rep.check).toBeCloseTo(0, 9)
+      })
+    }
+    expect(seen).toBeGreaterThan(40)
   })
 
   it('grades the most frequent action as best and a rare size as a size inaccuracy', () => {
